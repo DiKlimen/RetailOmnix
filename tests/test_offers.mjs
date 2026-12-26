@@ -112,3 +112,46 @@ test("preferences count distinct receipts, preserve exact ID and avoid false pri
   for(const x of [{symbol:"€/kg"},{type:"StoreXforYDiscount"},{discount:"Ab 2 Stück"},{packaging:"Je 200/250 g"},{priceCents:null}])assert.equal(Model.match({...single,...x},prefs).comparable,false);
   assert.equal(Model.validity(single,Date.parse("2027-01-01")),"expired");
 });
+test("validity tabs respect exact beginning and ending boundaries",()=>{
+  const at=Date.parse("2026-12-26T12:00:00Z");
+  const [active]=normalizeOffers(payload(offer({startValidityDateUTC:new Date(at).toISOString(),endValidityDateUTC:new Date(at+1000).toISOString()})));
+  const upcoming={...active,id:"future",start:new Date(at+1).toISOString()};
+  const ended={...active,id:"expired",start:new Date(at-1000).toISOString(),end:new Date(at-1).toISOString()};
+  const groups=Model.splitByValidity([active,upcoming,ended],at);
+  assert.deepEqual(groups,{active:[active],future:[upcoming],expired:[ended]});
+  assert.equal(Model.validity(active,at+1000),"active");
+  assert.equal(Model.validity(active,at+1001),"expired");
+});
+test("archive spans removed offers, deduplicates across batches and isolates stores",async()=>{
+  const expired=offer({id:"old",startValidityDateUTC:"2026-12-01T00:00:00Z",endValidityDateUTC:"2026-12-20T23:59:59Z"});
+  const future=offer({id:"next",startValidityDateUTC:"2027-01-03T00:00:00Z",endValidityDateUTC:"2027-01-10T23:59:59Z"});
+  let content=payload(expired,future);
+  const h=harness(()=>response(content));
+  assert.deepEqual((await h.call("archive",{store:STORE})).data.rows,[]);
+  for(let i=0;i<7;i++){
+    content=payload(expired,future,offer({id:"current-"+i}));
+    await h.call("sync",{},{store:STORE});h.advance(121000);
+  }
+  // Old offer has disappeared from the latest catalog. Store a revised old
+  // price in a separate snapshot, keeping both variants in the archive.
+  content=payload({...expired,priceBox:{...expired.priceBox,largePartNumeric:0.39}},future);
+  await h.call("sync",{},{store:STORE});h.advance(121000);
+  content=payload(future,offer({id:"current-last"}));
+  await h.call("sync",{},{store:STORE});h.advance(121000);
+  content=payload({...expired,id:"other-store"});
+  await h.call("sync",{},{store:"DE9999"});
+  const latest=(await h.call("snapshot",{store:STORE})).data.snapshot.offers;
+  assert.ok(latest.every(x=>x.id!=="old"));
+  const count=h.calls.length;
+  const first=(await h.call("archive",{store:STORE})).data;
+  assert.ok(first.next);assert.deepEqual(first.rows.map(x=>x.priceCents).sort(),[39,59]);
+  const second=(await h.call("archive",{store:STORE,before:String(first.next)})).data;
+  assert.equal(second.next,null);
+  assert.deepEqual(Model.mergeArchive(first.rows,second.rows).map(x=>x.priceCents).sort(),[39,59]);
+  assert.ok(first.rows.every(x=>x.id==="old"));assert.ok(second.rows.every(x=>x.id==="old"));
+  assert.deepEqual((await h.call("archive",{store:"DE9999"})).data.rows.map(x=>x.id),["other-store"]);
+  assert.equal((await h.call("archive",{store:STORE,before:"0"})).status,400);
+  assert.equal((await h.call("archive",{store:"wrong"})).status,400);
+  assert.equal(h.calls.length,count,"archive must never query Lidl");
+  h.close();
+});

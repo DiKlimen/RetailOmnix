@@ -34,5 +34,18 @@
   function validity(offer,now=Date.now()){
     return Date.parse(offer.end)<now?"expired":Date.parse(offer.start)>now?"future":"active";
   }
-  return {preferences,match,validity};
+  function splitByValidity(offers,now=Date.now()){
+    const groups={active:[],future:[],expired:[]};
+    for(const o of offers)groups[validity(o,now)].push(o);
+    return groups;
+  }
+  function mergeArchive(existing,rows){
+    const unique=new Map();
+    for(const o of [...existing,...rows]){
+      const key=JSON.stringify(o);
+      if(!unique.has(key))unique.set(key,o);
+    }
+    return [...unique.values()];
+  }
+  return {preferences,match,validity,splitByValidity,mergeArchive};
 });

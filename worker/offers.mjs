@@ -2,7 +2,7 @@ import { boundedText } from "./storage.mjs";
 
 export const OFFERS_CRON="15 5 * * *";
 const BASE="https://offers.lidlplus.com/app/api/v4/DE/";
-const MAX_BYTES=1024*1024, INTERVAL=120000;
+const MAX_BYTES=1024*1024, INTERVAL=120000, ARCHIVE_BATCH=5;
 const STORE=/^DE[0-9]{1,8}$/, ARTICLE=/^[0-9A-Za-z._-]{1,64}$/;
 const enc=new TextEncoder();
 const schema=[
@@ -161,7 +161,7 @@ export function createOffersHandler({fetcher=(...args)=>fetch(...args),now=()=>D
   async function handle(request,env,url,json){
     try{
       const route=url.pathname.split("/").at(-1);
-      const methods={status:"GET",snapshots:"GET",snapshot:"GET",images:"GET",article:"GET",sync:"POST",auto:"POST"};
+      const methods={status:"GET",snapshots:"GET",snapshot:"GET",archive:"GET",images:"GET",article:"GET",sync:"POST",auto:"POST"};
       if(!Object.hasOwn(methods,route))return json({error:"not_found"},404);
       if(request.method!==methods[route])return json({error:"method_not_allowed"},405,{Allow:methods[route]});
       if(request.method==="POST"&&(request.headers.get("origin")!==url.origin||!/^application\/json(?:\s*;|$)/i.test(request.headers.get("content-type")||"")))return json({error:"invalid_origin"},403);
@@ -185,6 +185,22 @@ export function createOffersHandler({fetcher=(...args)=>fetch(...args),now=()=>D
           WHERE EXISTS (SELECT 1 FROM json_each(o.value,'$.productIds') a WHERE a.value=?)
           ORDER BY s.id DESC LIMIT 101`).bind(article).all()).results||[];
         return json({rows:rows.slice(0,100).map(r=>({store_id:r.store_id,captured_at:r.captured_at,last_seen_at:r.last_seen_at,offer:JSON.parse(r.offer_json)})),truncated:rows.length>100});
+      }
+      if(route==="archive"){
+        const store=url.searchParams.get("store"),before=url.searchParams.get("before");
+        if(!validStore(store)||before!==null&&(!/^\d+$/.test(before)||!Number.isSafeInteger(Number(before))||Number(before)<=0))throw new Problem("offers_invalid",400);
+        // Read a bounded batch of saved snapshots, not the live Lidl API. Exact
+        // duplicate normalized offers are collapsed; price/condition changes remain.
+        const snapshots=(await db.prepare("SELECT id FROM lidl_offer_snapshots_v1 WHERE store_id=? AND id<? ORDER BY id DESC LIMIT ?")
+          .bind(store,before===null?Number.MAX_SAFE_INTEGER:Number(before),ARCHIVE_BATCH+1).all()).results||[];
+        const ids=snapshots.slice(0,ARCHIVE_BATCH),asOf=new Date(now()).toISOString();
+        if(!ids.length)return json({rows:[],next:null,as_of:asOf});
+        const rows=(await db.prepare(`SELECT o.value AS offer_json
+          FROM lidl_offer_snapshots_v1 s JOIN json_each(s.offers_json) o
+          WHERE s.store_id=? AND s.id>=? AND s.id<=? AND json_extract(o.value,'$.end')<?
+          GROUP BY o.value ORDER BY json_extract(o.value,'$.end') DESC,o.value`)
+          .bind(store,ids.at(-1).id,ids[0].id,asOf).all()).results||[];
+        return json({rows:rows.map(r=>JSON.parse(r.offer_json)),next:snapshots.length>ARCHIVE_BATCH?ids.at(-1).id:null,as_of:asOf});
       }
       if(route==="snapshots"||route==="snapshot"){
         const store=url.searchParams.get("store");

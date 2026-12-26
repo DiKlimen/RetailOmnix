@@ -6,11 +6,12 @@
   const html=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
   const fmt=new Intl.NumberFormat("ru-RU",{style:"currency",currency:"EUR"});
   const eur=v=>Number.isFinite(v)?fmt.format(v/100):"—";
-  const timestamp=v=>v?new Date(v).toLocaleString("ru-RU"):"—";
-  const day=v=>v?new Date(v).toLocaleDateString("ru-RU"):"—";
+  const timestamp=v=>v?new Date(v).toLocaleString("ru-RU",{timeZone:"Europe/Berlin"}):"—";
+  const day=v=>v?new Date(v).toLocaleDateString("ru-RU",{timeZone:"Europe/Berlin"}):"—";
   const storePattern=/^DE[0-9]{1,8}$/;
   let cfg=null, prefs=new Map(), images=new Map(), imagePromise=null;
-  let snapshots=[],nextSnapshot=null,current=null, working=false,initialized=false,labels=new Map(),page=0,cooldownTimer=null;
+  let snapshots=[],nextSnapshot=null,latest=null,historical=null,phase="active",working=false,initialized=false,labels=new Map(),page=0,cooldownTimer=null;
+  let archiveRows=[],archiveNext=null,archiveLoaded=false,archiveAsOf=null,nextTransition=Infinity;
   const SIZE=25;
   const errors={
     offers_invalid:"Некорректный запрос каталога.",
@@ -67,11 +68,13 @@
   function statusMessage(v,error=false){const el=byId("offer-message");el.textContent=v;el.classList.toggle("error",error);}
   function selectedStore(){return byId("offer-store").value;}
   function shopLabel(id){return labels.get(id)||id;}
-  function nextDaily(){const d=new Date();d.setUTCHours(5,15,0,0);if(+d<=Date.now())d.setUTCDate(d.getUTCDate()+1);return d.toLocaleString("ru-RU");}
+  function nextDaily(){const d=new Date();d.setUTCHours(5,15,0,0);if(+d<=Date.now())d.setUTCDate(d.getUTCDate()+1);return d.toLocaleString("ru-RU",{timeZone:"Europe/Berlin"});}
   function controls(){
     const store=selectedStore(),s=cfg?.stores?.find(x=>x.store_id===store),delay=(cfg?.cooldown_until||0)-Date.now();
     byId("offer-store").disabled=working;
+    for(const tab of document.querySelectorAll("[data-offer-phase]"))tab.disabled=working;
     byId("offer-snapshot").disabled=working||!snapshots.length;
+    byId("offer-more-archive").disabled=working;
     byId("offer-more-snapshots").hidden=nextSnapshot==null;
     byId("offer-more-snapshots").disabled=working;
     byId("offer-sync").disabled=working||!store||delay>0;
@@ -81,7 +84,7 @@
       "Автосбор: "+shopLabel(cfg.auto_store)+" · следующая проверка около "+nextDaily():
       cfg?.pause_reason?"Автосбор приостановлен. "+(errors[cfg.pause_reason]||"Нужна ручная проверка."):"Автосбор выключен.";
     byId("offer-last").textContent=(s?.last_success?"Последняя успешная загрузка: "+timestamp(s.last_success)+".":"Каталог выбранного филиала ещё не загружен.")+
-      (s?.last_error?" "+(errors[s.last_error]||"Последняя проверка не удалась."):"")+(delay>0?" Следующий запрос доступен после "+new Date(cfg.cooldown_until).toLocaleTimeString("ru-RU")+".":"");
+      (s?.last_error?" "+(errors[s.last_error]||"Последняя проверка не удалась."):"")+(delay>0?" Следующий запрос доступен после "+new Date(cfg.cooldown_until).toLocaleTimeString("ru-RU",{timeZone:"Europe/Berlin"})+".":"");
     clearTimeout(cooldownTimer);
     if(delay>0)cooldownTimer=setTimeout(controls,Math.min(delay+250,86400000));
   }
@@ -106,23 +109,45 @@
   }
   function snapshotOptions(){
     const el=byId("offer-snapshot"),selected=el.value;
-    el.replaceChildren(new Option("Последний каталог",""));
+    el.replaceChildren(new Option("Все завершённые предложения",""));
     for(const r of snapshots)el.add(new Option(timestamp(r.captured_at)+" · "+r.offer_count+" предложений",String(r.id)));
     if([...el.options].some(o=>o.value===selected))el.value=selected;
   }
   async function loadSnapshots(reset=true){
     if(reset){snapshots=[];nextSnapshot=null;byId("offer-snapshot").value="";}
     const store=selectedStore();
-    if(!store){current=null;snapshotOptions();render();return;}
+    if(!store){latest=null;historical=null;snapshotOptions();render();return;}
     const r=await req("snapshots",{store,...(!reset&&nextSnapshot?{before:String(nextSnapshot)}:{})});
     snapshots.push(...r.rows);nextSnapshot=r.next;snapshotOptions();
   }
-  async function loadSnapshot(){
-    const store=selectedStore(),id=byId("offer-snapshot").value;
-    current=store?(await req("snapshot",{store,...(id?{id}:{})})).snapshot:null;
-    page=0;
-    byId("offer-show-expired").checked=!!id;
+  function clearArchive(){
+    archiveRows=[];archiveNext=null;archiveLoaded=false;archiveAsOf=null;
+  }
+  async function loadArchive(reset=true){
+    const store=selectedStore();
+    if(!store||!latest){clearArchive();archiveLoaded=true;render();return;}
+    const r=await req("archive",{store,...(!reset&&archiveNext?{before:String(archiveNext)}:{})});
+    if(!Array.isArray(r.rows)||(!reset&&r.next===archiveNext&&r.next!==null))throw Error("Ошибка списка архива.");
+    archiveRows=RetailOfferModel.mergeArchive(reset?[]:archiveRows,r.rows);
+    archiveNext=r.next;archiveAsOf=r.as_of;archiveLoaded=true;
     render();
+  }
+  async function loadHistorical(){
+    const store=selectedStore(),id=byId("offer-snapshot").value;
+    historical=store&&id?(await req("snapshot",{store,id})).snapshot:null;
+    page=0;render();
+  }
+  async function loadLatest(){
+    const store=selectedStore();
+    latest=store?(await req("snapshot",{store})).snapshot:null;
+    historical=null;page=0;render();
+  }
+  async function refreshCatalog(){
+    // Reset the old store immediately so a failed refresh cannot display its data
+    // under another store's label.
+    latest=null;historical=null;clearArchive();render();
+    await loadSnapshots();await loadLatest();
+    try{await loadArchive();}catch(e){if(phase==="expired")statusMessage(e.message,true);render();}
   }
   function preferenceCell(o,m){
     if(!m.receipts)return '<span class="muted">Не покупали</span>';
@@ -135,30 +160,51 @@
     return out;
   }
   function render(){
-    const source=current?.offers||[], pairs=source.map(o=>({o,m:RetailOfferModel.match(o,prefs)}));
+    const now=Date.now(),groups=RetailOfferModel.splitByValidity(latest?.offers||[],now);
+    nextTransition=Infinity;
+    for(const o of [...(latest?.offers||[]),...(historical?.offers||[])]){
+      for(const date of [Date.parse(o.start),Date.parse(o.end)+1])if(date>now)nextTransition=Math.min(nextTransition,date);
+    }
+    const isArchive=phase==="expired",hasHistorical=isArchive&&historical!==null;
+    const source=isArchive?(hasHistorical?historical.offers:archiveRows):groups[phase];
+    byId("offer-active-count").textContent=groups.active.length;
+    byId("offer-future-count").textContent=groups.future.length;
+    byId("offer-archive-count").textContent=archiveLoaded?String(archiveRows.length)+(archiveNext!=null?"+":""):"—";
+    for(const tab of document.querySelectorAll("[data-offer-phase]")){
+      const selected=tab.dataset.offerPhase===phase;
+      tab.classList.toggle("active",selected);tab.setAttribute("aria-pressed",String(selected));
+    }
+    byId("offer-history-controls").hidden=!isArchive;
+    const more=byId("offer-more-archive");
+    more.hidden=!isArchive||hasHistorical||!latest||archiveLoaded&&archiveNext==null;
+    more.textContent=archiveLoaded?"Загрузить ещё архив":"Загрузить архив";
+    const pairs=source.map(o=>({o,m:RetailOfferModel.match(o,prefs)}));
     const matches=pairs.filter(x=>x.m.receipts>0).length, frequent=pairs.filter(x=>x.m.receipts>=3).length;
     byId("offer-metrics").innerHTML=[
-      ["Предложений",source.length,"В выбранном снимке"],
+      ["Предложений",source.length,hasHistorical?"В сохранённом снимке":isArchive&&archiveNext!=null?"В загруженной части архива":"В выбранной вкладке"],
       ["Уже покупали",matches,"По точным артикулам"],
       ["Частые покупки",frequent,"От 3 разных чеков"]
     ].map(([label,val,desc])=>'<div class="metric"><div class="label">'+label+'</div><div class="value">'+val+'</div><div class="sub">'+desc+'</div></div>').join("");
     const q=byId("offer-search").value.trim().toLocaleLowerCase(),mode=byId("offer-filter").value;
-    const shown=pairs.filter(({o,m})=>(byId("offer-show-expired").checked||RetailOfferModel.validity(o)!=="expired")&&
+    const shown=pairs.filter(({o,m})=>
       (!q||[o.title,o.brand,o.packaging,...o.productIds].join(" ").toLocaleLowerCase().includes(q))&&
       (mode==="all"||mode==="mine"&&m.receipts>0||mode==="frequent"&&m.receipts>=3||mode==="cheaper"&&m.comparable&&m.delta<0));
-    shown.sort((a,b)=>b.m.receipts-a.m.receipts||a.o.title.localeCompare(b.o.title));
+    shown.sort((a,b)=>(phase==="future"?a.o.start.localeCompare(b.o.start):isArchive&&!hasHistorical?b.o.end.localeCompare(a.o.end):0)||b.m.receipts-a.m.receipts||a.o.title.localeCompare(b.o.title));
     page=Math.max(0,Math.min(page,Math.ceil(shown.length/SIZE)-1));
     const view=shown.slice(page*SIZE,(page+1)*SIZE);
-    byId("offer-capture").textContent=current?"Снимок: "+timestamp(current.captured_at)+" · проверен "+timestamp(current.last_seen_at):"Нет сохранённых предложений.";
+    const snap=hasHistorical?historical:latest;
+    byId("offer-capture").textContent=isArchive&&!hasHistorical?
+      (archiveLoaded?"Завершённые предложения из сохранённых каталогов. "+(archiveNext!=null?"Можно загрузить более ранние снимки. ":"Все доступные снимки учтены. ") +(archiveAsOf?"По состоянию на "+timestamp(archiveAsOf)+".":""):"Архив ещё не загружен."):
+      snap?(hasHistorical?"Сохранённый снимок (все предложения): ":"Снимок: ")+timestamp(snap.captured_at)+" · проверен "+timestamp(snap.last_seen_at):"Нет сохранённых предложений.";
     const host=byId("offer-table");
     host.innerHTML=view.length?'<table class="offer-table"><thead><tr><th>Товар / предложение</th><th>Цена акции</th><th>Срок действия</th><th>Твои покупки</th></tr></thead><tbody>'+
       view.map(({o,m})=>{
-        const state=RetailOfferModel.validity(o);
+        const state=RetailOfferModel.validity(o,now);
         const pic=thumbnail(o.imageUrl,"offer-photo","Фото акции: "+o.title);
         return '<tr><td><div class="offer-product">'+(pic?'<a href="'+html(o.imageUrl)+'" target="_blank" rel="noopener noreferrer">'+pic+'</a>':"")+
           '<div><b>'+html(o.title)+'</b><div class="muted">'+html(o.brand)+'</div><div class="offer-note">'+html(o.packaging).replace(/\n/g," · ")+'</div><div class="offer-note">Артикулы: '+html(o.productIds.slice(0,8).join(", "))+(o.productIds.length>8?" +"+(o.productIds.length-8):"")+(o.productIds.length>1?" · группа":"")+'</div></div></div></td>'+
           '<td>'+price(o)+'<div class="offer-note">'+html(o.pricePerUnit)+'</div></td><td>'+html(day(o.start)+" – "+day(o.end))+'<div class="offer-note">'+(state==="expired"?"Завершена":state==="future"?"Предстоящая":"Действует")+'</div></td><td>'+preferenceCell(o,m)+'</td></tr>';
-      }).join("")+'</tbody></table>':'<div class="empty">'+(current?"Нет предложений по выбранным фильтрам.":"Нажми «Загрузить акции», чтобы сохранить первый каталог.")+'</div>';
+      }).join("")+'</tbody></table>':'<div class="empty">'+(!latest?"Нажми «Загрузить акции», чтобы сохранить первый каталог.":source.length?"Нет предложений по выбранным фильтрам.":phase==="future"?"В последнем полученном каталоге пока нет предстоящих акций. Они появятся здесь, когда Lidl передаст предложения с будущей датой начала.":isArchive?archiveLoaded?"В загруженной части архива пока нет завершённых акций.":"Загрузи архив, чтобы увидеть завершённые акции.":"В последнем каталоге нет действующих акций.")+'</div>';
     const pagination=byId("offer-pagination");
     pagination.replaceChildren();
     if(shown.length>SIZE){
@@ -174,10 +220,19 @@
     try{await fn();}catch(e){statusMessage(e.message,true);}
     finally{working=false;controls();}
   }
-  byId("offer-store").onchange=()=>perform(async()=>{statusMessage("");await loadSnapshots();await loadSnapshot();});
-  byId("offer-snapshot").onchange=()=>perform(loadSnapshot);
+  byId("offer-store").onchange=()=>perform(async()=>{statusMessage("");await refreshCatalog();});
+  byId("offer-snapshot").onchange=()=>perform(loadHistorical);
   byId("offer-more-snapshots").onclick=()=>perform(()=>loadSnapshots(false));
-  for(const id of ["offer-search","offer-filter","offer-show-expired"]){
+  byId("offer-more-archive").onclick=()=>perform(()=>loadArchive(!archiveLoaded));
+  for(const tab of document.querySelectorAll("[data-offer-phase]")){
+    tab.onclick=()=>perform(async()=>{
+      if(phase===tab.dataset.offerPhase)return;
+      phase=tab.dataset.offerPhase;page=0;
+      render();
+      if(phase==="expired"&&!historical&&!archiveLoaded)await loadArchive(true);
+    });
+  }
+  for(const id of ["offer-search","offer-filter"]){
     byId(id).addEventListener(id==="offer-search"?"input":"change",()=>{page=0;render();});
   }
   byId("offer-sync").onclick=()=>perform(async()=>{
@@ -185,7 +240,7 @@
     try{
       const r=await req("sync",{},{store:selectedStore()});
       statusMessage("Проверено "+r.offers+" предложений, "+r.articles+" артикулов. "+(r.changed?"Новый снимок сохранён.":"Каталог не изменился, дубликат не создан."));
-      await loadSnapshots();await loadSnapshot();await loadImages();
+      await refreshCatalog();await loadImages();
     }finally{await getStatus();}
   });
   byId("offer-auto").onclick=()=>perform(async()=>{
@@ -195,14 +250,20 @@
   });
   async function open(){
     await getStatus();await loadStores();
-    if(!initialized){await loadSnapshots();await loadSnapshot();initialized=true;}
-    else if(!byId("offer-snapshot").value){await loadSnapshots();await loadSnapshot();}
+    if(!initialized||!byId("offer-snapshot").value||phase!=="expired"){await refreshCatalog();initialized=true;}
     else render();
     await loadImages();
   }
   window.addEventListener("retailomnix:offers-open",()=>perform(open));
   window.addEventListener("retailomnix:receipts-updated",()=>{if(!byId("offers").hidden)perform(open);});
   window.addEventListener("focus",()=>{if(!byId("offers").hidden)perform(open);});
+  // Advance tabs at a validity boundary using only D1, without contacting Lidl.
+  setInterval(()=>{
+    if(!working&&!byId("offers").hidden&&Date.now()>=nextTransition){
+      render();
+      perform(()=>loadArchive(true));
+    }
+  },60000);
   async function addProductHistory(p,host){
     const section=document.createElement("section");section.className="offer-history";
     const im=images.get(p.art_id);

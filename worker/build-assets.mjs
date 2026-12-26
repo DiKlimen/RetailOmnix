@@ -16,7 +16,7 @@ let html = replaceOnce(html0, "connect-src 'none'", "connect-src 'self'");
 html = replaceOnce(html, "img-src 'self' data:;", "img-src 'self' data: https://static-coupons.lidlplus.com;");
 html = replaceOnce(html, '</head>', `<link rel="stylesheet" href="./offers.css?v=${key(offersCSS)}"></head>`);
 html = replaceOnce(html, `<script src="./app.js?v=${key(app)}" defer></script>`, `<script src="./cloud.js?v=${key(cloud)}" defer></script><script src="./app.js?v=${key(app)}" defer></script><script src="./lidl-ui.js?v=${key(lidlUI)}" defer></script><script src="./offers-model.js?v=${key(offersModel)}" defer></script><script src="./offers-ui.js?v=${key(offersUI)}" defer></script>`);
-html = replaceOnce(html, "Локальная база · v0.2.3", "Облачная база · v0.4.0");
+html = replaceOnce(html, "Локальная база · v0.2.3", "Облачная база · v0.4.1");
 html = replaceOnce(html, '<div class="job"><b>Новые чеки</b><p>Для загрузки из аккаунта Lidl пока используй проверенный Python-тестер v5. Затем импортируй новые файлы сюда. GitHub Pages не запускает Python.</p></div>', `<div class="job"><h2>Подключение Lidl Plus</h2><p id="lidl-status" role="status">Проверяем подключение…</p>
   <div class="toolbar"><button id="lidl-start" class="secondary" disabled>Подключить Lidl</button><button id="lidl-sync" class="primary" hidden disabled>Загрузить новые чеки</button><button id="lidl-disconnect" class="text-btn" hidden disabled>Отключить</button></div>
   <div id="lidl-login-steps" hidden><p><a id="lidl-login-link" href="#" target="_blank" rel="noopener noreferrer">Открыть официальный вход Lidl</a></p><p>В Chrome открой DevTools → Network, включи Keep log, затем выполни вход. В списке запросов найди callback и скопируй полный URL com.lidlplus.app://callback с code и state. Вставь его только в это поле.</p><label for="lidl-callback">Callback URL</label><input id="lidl-callback" type="password" autocomplete="off" spellcheck="false" placeholder="com.lidlplus.app://callback?…" /><button id="lidl-finish" class="secondary">Подключить аккаунт</button></div>
@@ -33,11 +33,16 @@ html = replaceOnce(html, '  <section id="sync" class="page" hidden>', `  <sectio
       <div class="offers-status"><div class="toolbar"><button id="offer-auto" class="secondary" disabled>Включить автосбор для филиала</button><span id="offer-auto-status" class="muted"></span></div>
       <p class="muted small">Одна проверка выбранного филиала в день. При ошибке автоматические запросы прекращаются. Токен Lidl Plus для каталога не нужен.</p>
       <p id="offer-last" class="muted"></p><p id="offer-message" role="status"></p></div>
+      <div class="offer-tabs" role="group" aria-label="Период действия акций">
+        <button type="button" class="offer-tab active" data-offer-phase="active" aria-pressed="true">Текущие <span id="offer-active-count" class="offer-tab-count">0</span></button>
+        <button type="button" class="offer-tab" data-offer-phase="future" aria-pressed="false">Предстоящие <span id="offer-future-count" class="offer-tab-count">0</span></button>
+        <button type="button" class="offer-tab" data-offer-phase="expired" aria-pressed="false">Архив <span id="offer-archive-count" class="offer-tab-count">—</span></button>
+      </div>
       <div class="metrics offer-metrics" id="offer-metrics"></div>
-      <div class="toolbar offers-history-toolbar"><label for="offer-snapshot">История каталога</label><select id="offer-snapshot"><option value="">Последний каталог</option></select><button id="offer-more-snapshots" class="secondary" hidden>Ещё даты</button></div>
+      <div id="offer-history-controls" class="toolbar offers-history-toolbar" hidden><label for="offer-snapshot">История каталога</label><select id="offer-snapshot"><option value="">Все завершённые предложения</option></select><button id="offer-more-snapshots" class="secondary" hidden>Ещё даты</button></div>
       <p id="offer-capture" class="muted small"></p>
-      <div class="toolbar offers-controls"><input id="offer-search" placeholder="Название, бренд или артикул" aria-label="Поиск акций"><select id="offer-filter" aria-label="Фильтр по покупкам"><option value="all">Все предложения</option><option value="mine">Уже покупали</option><option value="frequent">Частые покупки (от 3 чеков)</option><option value="cheaper">Цена ниже последней покупки</option></select><label><input id="offer-show-expired" type="checkbox"> Включая завершённые</label></div>
-      <div id="offer-table" class="table-wrap"></div><div id="offer-pagination" class="pagination"></div>
+      <div class="toolbar offers-controls"><input id="offer-search" placeholder="Название, бренд или артикул" aria-label="Поиск акций"><select id="offer-filter" aria-label="Фильтр по покупкам"><option value="all">Все предложения</option><option value="mine">Уже покупали</option><option value="frequent">Частые покупки (от 3 чеков)</option><option value="cheaper">Цена ниже последней покупки</option></select></div>
+      <div id="offer-table" class="table-wrap"></div><div id="offer-pagination" class="pagination"></div><button id="offer-more-archive" class="secondary" hidden>Загрузить ещё архив</button>
       <p class="muted small">Фото и цены из API Lidl, не подтверждение конкретной разновидности упаковки. Зачёркнутая цена — значение Lidl, не обязательно обычная цена. Сравнение с последней оплаченной ценой — ориентир для одиночных предложений с совпадающими единицами (проверенные чеки). Учитывай размер упаковки и условия акции.</p>
     </div>
   </section>
