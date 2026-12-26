@@ -77,3 +77,13 @@ test('chart labels year changes and excludes unreconciled receipts',()=>{
  assert.equal(r.points[0].y,r.points[1].y);
  assert.equal(E.priceHistoryLayout([{status:'review',net_unit_cents:139}],300),null);
 });
+
+test('HTML references current static assets with content-based cache keys',()=>{
+ const fs=require('node:fs'), path=require('node:path'), crypto=require('node:crypto');
+ const dir=path.join(__dirname,'../docs');
+ const html=fs.readFileSync(path.join(dir,'index.html'),'utf8');
+ for(const name of ['style.css','engine.js','app.js']){
+   const hash=crypto.createHash('sha256').update(fs.readFileSync(path.join(dir,name))).digest('hex').slice(0,12);
+   assert.ok(html.includes('./'+name+'?v='+hash+'"'),name+' cache key must match asset content');
+ }
+});
