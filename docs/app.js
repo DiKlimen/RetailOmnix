@@ -183,4 +183,5 @@ $("export").onclick=async()=>{
 $("persist").onclick=async()=>{if(cloud)return;try{const granted=await navigator.storage?.persist?.();toast(granted?"Браузер разрешил постоянное хранение.":"Браузер не гарантирует хранение. Используй резервные копии.",!granted);await updateStorage();}catch(e){toast("Не удалось запросить постоянное хранение.",true);}};
 $("clear").onclick=async()=>{if(cloud||busy||!confirm("Удалить все чеки из локальной базы этого браузера? Восстановить их можно только из резервной копии или исходных JSON."))return;try{await removeAll();toast("Локальная база очищена.");await refresh();await updateStorage();}catch(e){toast(e.message,true);}};
 window.addEventListener("focus",()=>{if(!busy)refresh();});
+window.addEventListener("retailomnix:receipts-updated",()=>{if(cloud&&!busy){refresh();updateStorage();}});
 (async()=>{setPage("overview");await refresh();await updateStorage();})();

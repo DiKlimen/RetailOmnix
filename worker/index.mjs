@@ -1,14 +1,8 @@
 import assets from "./generated-assets.mjs";
+import { SCHEMA, validId, getReceiptId, boundedText, storeReceipt } from "./storage.mjs";
+import { handleLidl } from "./lidl-sync.mjs";
 
-const MAX_RECEIPT_BYTES = 1024 * 1024;
 const PAGE_SIZE = 8;
-const SCHEMA = `CREATE TABLE IF NOT EXISTS receipts_v1 (
-  retailer TEXT NOT NULL,
-  receipt_id TEXT NOT NULL,
-  raw_json TEXT NOT NULL,
-  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  PRIMARY KEY (retailer, receipt_id)
-)`;
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'";
 const securityHeaders = {
   "cache-control": "no-store",
@@ -29,38 +23,6 @@ function json(body, status = 200, extra = {}) {
 }
 function methodNotAllowed(allow) {
   return json({ error: "method_not_allowed" }, 405, { Allow: allow });
-}
-function validId(id) {
-  return typeof id === "string" && id.length > 0 && id.length <= 256 && !/[\x00-\x1f\x7f]/.test(id);
-}
-function getReceiptId(raw) {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  if (!(typeof raw.id === "string" || (typeof raw.id === "number" && Number.isSafeInteger(raw.id)))) return null;
-  const id = String(raw.id);
-  if (!validId(id)) return null;
-  if (!((Array.isArray(raw.itemsLine) && raw.itemsLine.length) || typeof raw.htmlPrintedReceipt === "string")) return null;
-  if (!(typeof raw.totalAmount === "string" || (typeof raw.totalAmount === "number" && Number.isFinite(raw.totalAmount)))) return null;
-  return id;
-}
-async function boundedText(request) {
-  const size = Number(request.headers.get("content-length"));
-  if (size > MAX_RECEIPT_BYTES) throw new RangeError("receipt_too_large");
-  if (!request.body) return "";
-  const reader = request.body.getReader(), decoder = new TextDecoder("utf-8", { fatal: true });
-  let bytes = 0, text = "";
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      bytes += value.byteLength;
-      if (bytes > MAX_RECEIPT_BYTES) {
-        try { await reader.cancel(); } catch {}
-        throw new RangeError("receipt_too_large");
-      }
-      text += decoder.decode(value, { stream:true });
-    }
-    return text + decoder.decode();
-  } finally { reader.releaseLock(); }
 }
 async function receipts(request, env, url) {
   if (request.method === "GET") {
@@ -91,12 +53,7 @@ async function receipts(request, env, url) {
   }
   if (!id) return json({ error:"invalid_receipt" }, 400);
   try {
-    await env.DB.batch([
-      env.DB.prepare(SCHEMA),
-      env.DB.prepare(`INSERT INTO receipts_v1 (retailer, receipt_id, raw_json) VALUES (?, ?, ?)
-        ON CONFLICT (retailer, receipt_id) DO UPDATE SET raw_json=excluded.raw_json, updated_at=CURRENT_TIMESTAMP
-        WHERE receipts_v1.raw_json <> excluded.raw_json`).bind("lidl", id, rawText)
-    ]);
+    await storeReceipt(env.DB, id, rawText);
     return json({ status:"saved" });
   } catch { return json({ error:"database_unavailable" }, 503); }
 }
@@ -105,6 +62,7 @@ export default {
     // All assets and APIs are behind Access; fail closed if policy is absent.
     if (!ctx?.access) return json({ error: "access_required" }, 403);
     const url = new URL(request.url), pathname = url.pathname;
+    if (pathname.startsWith("/api/lidl/")) return handleLidl(request, env, url, json);
     if (pathname === "/api/receipts") return receipts(request, env, url);
     if (request.method !== "GET") return methodNotAllowed("GET");
     if (pathname === "/api/health") {
