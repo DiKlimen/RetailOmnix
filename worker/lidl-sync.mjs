@@ -7,6 +7,8 @@ const TICKETS = "https://tickets.lidlplus.com/api";
 const CLIENT = "LidlPlusNativeClient", REDIRECT = "com.lidlplus.app://callback";
 const SCOPE = "openid profile offline_access lpprofile lpapis";
 const PAGE_SIZE = 25, MAX_PAGES = 3, MAX_NEW = 3;
+export const LIDL_AUTO_CRON = "0 */6 * * *";
+const AUTO_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const encoder = new TextEncoder(), decoder = new TextDecoder();
 const AUTH_SCHEMAS = [
   `CREATE TABLE IF NOT EXISTS lidl_connection_v1 (
@@ -19,6 +21,10 @@ const AUTH_SCHEMAS = [
   )`,
   `CREATE TABLE IF NOT EXISTS lidl_lease_v1 (
     id INTEGER PRIMARY KEY CHECK(id=1), owner TEXT NOT NULL, expires_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS lidl_auto_v1 (
+    id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL DEFAULT 0,
+    paused_reason TEXT
   )`
 ];
 class LidlProblem extends Error {
@@ -68,6 +74,11 @@ function parseCallback(input) {
 }
 async function init(db){await db.batch(AUTH_SCHEMAS.map(sql=>db.prepare(sql)));}
 async function connection(db){return db.prepare("SELECT * FROM lidl_connection_v1 WHERE id=1").first();}
+async function autoSettings(db){return db.prepare("SELECT enabled,paused_reason FROM lidl_auto_v1 WHERE id=1").first();}
+async function setAuto(db,enabled,reason=null){
+  await db.prepare(`INSERT INTO lidl_auto_v1(id,enabled,paused_reason) VALUES (1,?,?)
+    ON CONFLICT(id) DO UPDATE SET enabled=excluded.enabled,paused_reason=excluded.paused_reason`).bind(enabled?1:0,reason).run();
+}
 async function withLease(db, now, action) {
   const owner=random(16), t=now();
   const lease=await db.prepare(`INSERT INTO lidl_lease_v1(id,owner,expires_at) VALUES (1,?,?)
@@ -146,15 +157,19 @@ export function createLidlHandler({fetcher=(...args)=>fetch(...args),now=()=>Dat
     // Consume the one-time authorization before communicating with Lidl.
     await db.prepare("DELETE FROM lidl_pending_v1 WHERE id=1").run();
     const {verifier}=await unseal(key,"pending",pending.sealed_verifier);
+    // A new login requires a new manual check and explicit opt-in to automation.
+    await setAuto(db,false);
     const tokens=await exchange({grant_type:"authorization_code",code,redirect_uri:REDIRECT,code_verifier:verifier});
     await persistTokens(db,key,tokens);
+    await db.prepare("UPDATE lidl_connection_v1 SET last_sync_at=NULL,last_result=NULL WHERE id=1").run();
     return {connected:true,can_refresh:!!tokens.refresh_token,expires_at:tokens.expires_at};
   }
-  async function sync(db,key) {
+  async function sync(db,key,source="manual") {
     const row=await connection(db);
     if(!row||row.needs_reauth)throw new LidlProblem("lidl_reauth_required",409);
     if(row.cooldown_until>now())throw new LidlProblem("lidl_rate_limited",429,429,Math.ceil((row.cooldown_until-now())/1000));
-    const result={status:"done",loaded:0,skipped:0,pages:0,more_possible:false,reason:"end"};
+    const result={status:"done",source,loaded:0,skipped:0,pages:0,more_possible:false,reason:"end"};
+    const maxPages=source==="auto"?1:MAX_PAGES;
     let lastUpstream=null;
     const wait=async()=>{if(lastUpstream!==null)await sleep(Math.max(0,1000-(now()-lastUpstream)));};
     async function recordResult(){
@@ -174,7 +189,7 @@ export function createLidlHandler({fetcher=(...args)=>fetch(...args),now=()=>Dat
         finally{lastUpstream=now();}
       }
       const seen=new Set();let offset=0;
-      for(let page=0;page<MAX_PAGES;page++){
+      for(let page=0;page<maxPages;page++){
         const {value}=await ticket("/v2/DE/tickets?"+new URLSearchParams({skip:String(offset),take:String(PAGE_SIZE)}));
         result.pages++;
         const ids=extractList(value);
@@ -192,7 +207,7 @@ export function createLidlHandler({fetcher=(...args)=>fetch(...args),now=()=>Dat
           await storeReceipt(db,id,detail.raw);result.loaded++;
         }
         if(result.loaded>=MAX_NEW){result.more_possible=true;result.reason="limit";break;}
-        if(page===MAX_PAGES-1){result.more_possible=true;result.reason="page_limit";}
+        if(page===maxPages-1){result.more_possible=true;result.reason=source==="auto"?"first_page":"page_limit";}
       }
       await recordResult();return result;
     }catch(e){
@@ -202,14 +217,47 @@ export function createLidlHandler({fetcher=(...args)=>fetch(...args),now=()=>Dat
       try{
         if(error.code==="lidl_reauth_required")await db.prepare("UPDATE lidl_connection_v1 SET needs_reauth=1 WHERE id=1").run();
         if(error.code==="lidl_rate_limited")await db.prepare("UPDATE lidl_connection_v1 SET cooldown_until=? WHERE id=1").bind(now()+error.retrySeconds*1000).run();
+        // Both manual and scheduled failures pause automatic access; no unattended retries.
+        const auto=await autoSettings(db);
+        if(auto?.enabled||source==="auto")await setAuto(db,false,error.code);
         await recordResult();
       }catch{}
       error.result=result;throw error;
     }
   }
-  return async function handle(request,env,url,json){
+  async function scheduled(env) {
+    // No HTTP entry point: only an actual Worker Cron event invokes this function.
+    const key=await importKey(env.LIDL_TOKEN_KEY);
+    if(!key)return {status:"skipped",reason:"lidl_key_required"};
+    const db=env.DB;
+    try{
+      await init(db);
+      if(!(await autoSettings(db))?.enabled)return {status:"skipped",reason:"disabled"};
+      return await withLease(db,now,async()=>{
+        // Recheck after acquiring the lease so a simultaneous disable is respected.
+        if(!(await autoSettings(db))?.enabled)return {status:"skipped",reason:"disabled"};
+        const row=await connection(db);
+        if(!row||row.needs_reauth||!row.can_refresh){
+          await setAuto(db,false,"lidl_auto_refresh_required");
+          return {status:"skipped",reason:"lidl_auto_refresh_required"};
+        }
+        if(row.cooldown_until>now()){
+          await setAuto(db,false,"lidl_rate_limited");
+          return {status:"skipped",reason:"lidl_rate_limited"};
+        }
+        // Fail closed on abrupt Worker termination (CPU limit, etc.).
+        await setAuto(db,false,"lidl_auto_interrupted");
+        const result=await sync(db,key,"auto");
+        await setAuto(db,true);
+        return result;
+      });
+    }catch(e){
+      return {status:e?.code==="lidl_busy"?"skipped":"error",reason:e instanceof LidlProblem?e.code:"database_unavailable"};
+    }
+  }
+  async function handle(request,env,url,json){
     const route=url.pathname.split("/").at(-1);
-    if(!["status","start","finish","sync","disconnect"].includes(route))return json({error:"not_found"},404);
+    if(!["status","start","finish","sync","disconnect","auto"].includes(route))return json({error:"not_found"},404);
     const method=route==="status"?"GET":"POST";
     if(request.method!==method)return json({error:"method_not_allowed"},405,{Allow:method});
     if(method==="POST"&&(request.headers.get("origin")!==url.origin||!/^application\/json(?:\s*;|$)/i.test(request.headers.get("content-type")||"")))return json({error:"invalid_origin"},403);
@@ -220,9 +268,10 @@ export function createLidlHandler({fetcher=(...args)=>fetch(...args),now=()=>Dat
       await init(db);
       if(route==="status"){
         const row=await connection(db);
+        const auto=await autoSettings(db);
         // Status never decrypts or returns credentials.
         const connected=!!row&&!row.needs_reauth&&(!!row.can_refresh||row.expires_at>now());
-        return json({configured:true,connected,can_refresh:!!row?.can_refresh,expires_at:row?.expires_at??null,cooldown_until:row?.cooldown_until??0,last_sync_at:row?.last_sync_at??null,last_result:row?.last_result?JSON.parse(row.last_result):null});
+        return json({configured:true,connected,can_refresh:!!row?.can_refresh,expires_at:row?.expires_at??null,cooldown_until:row?.cooldown_until??0,last_sync_at:row?.last_sync_at??null,last_result:row?.last_result?JSON.parse(row.last_result):null,auto_enabled:!!auto?.enabled,auto_paused_reason:auto?.paused_reason??null,next_auto_at:auto?.enabled?(Math.floor(now()/AUTO_INTERVAL_MS)+1)*AUTO_INTERVAL_MS:null});
       }
       let input;
       try{input=JSON.parse(await boundedText(request,16384));if(!input||typeof input!=="object"||Array.isArray(input))throw Error("invalid");}
@@ -231,7 +280,19 @@ export function createLidlHandler({fetcher=(...args)=>fetch(...args),now=()=>Dat
         if(route==="start")return begin(db,key);
         if(route==="finish")return finish(db,key,input);
         if(route==="sync")return sync(db,key);
-        await db.batch([db.prepare("DELETE FROM lidl_connection_v1 WHERE id=1"),db.prepare("DELETE FROM lidl_pending_v1 WHERE id=1")]);
+        if(route==="auto"){
+          if(typeof input.enabled!=="boolean")throw new LidlProblem("lidl_auto_invalid",400);
+          if(input.enabled){
+            const row=await connection(db);
+            if(!row||row.needs_reauth||!row.can_refresh)throw new LidlProblem("lidl_auto_refresh_required",409);
+            if(row.cooldown_until>now())throw new LidlProblem("lidl_rate_limited",429,429,Math.ceil((row.cooldown_until-now())/1000));
+            // An explicit successful manual check is required before scheduled access.
+            if(!row.last_result||JSON.parse(row.last_result).status!=="done")throw new LidlProblem("lidl_auto_check_required",409);
+          }
+          await setAuto(db,input.enabled);
+          return {auto_enabled:input.enabled};
+        }
+        await db.batch([db.prepare("DELETE FROM lidl_connection_v1 WHERE id=1"),db.prepare("DELETE FROM lidl_pending_v1 WHERE id=1"),db.prepare("DELETE FROM lidl_auto_v1 WHERE id=1")]);
         return {connected:false};
       });
       return json(result);
@@ -243,6 +304,9 @@ export function createLidlHandler({fetcher=(...args)=>fetch(...args),now=()=>Dat
       if(err.result)body.result=err.result;
       return json(body,err.status);
     }
-  };
+  }
+  // Preserve the existing HTTP handler API and expose a private scheduled function for Worker/tests.
+  handle.scheduled=scheduled;
+  return handle;
 }
 export const handleLidl=createLidlHandler();

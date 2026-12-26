@@ -17,6 +17,10 @@
     lidl_upstream_error:"Lidl не принял запрос.",
     lidl_format_changed:"Формат ответа Lidl отличается от ожидаемого. Загрузка остановлена.",
     lidl_receipt_mismatch:"Ответ Lidl не совпал с запрошенным чеком. Загрузка остановлена.",
+    lidl_auto_refresh_required:"Для фоновой загрузки нужен действующий refresh token. Подключи Lidl заново.",
+    lidl_auto_check_required:"Сначала выполни успешную ручную проверку чеков.",
+    lidl_auto_interrupted:"Предыдущий автоматический запуск был прерван. Проверь вручную и включи автозагрузку заново.",
+    lidl_auto_invalid:"Не удалось сохранить настройку автозагрузки.",
     lidl_busy:"Другая операция Lidl уже выполняется. Дождись завершения.",
     database_unavailable:"Облачная база недоступна.",
     invalid_origin:"Запрос вне адреса RetailOmnix отклонён."
@@ -25,7 +29,7 @@
   function show(text,error=false){el.textContent=text;el.classList.toggle("error",error);}
   function summary(r){
     if(!r)return "";
-    const tail=r.reason==="limit"?" Достигнут лимит новых чеков; нажми загрузку ещё раз для продолжения.":r.reason==="page_limit"?" Проверены первые 3 страницы списка.":r.reason==="repeated_list"?" Lidl повторил страницу; полнота списка не подтверждена.":"";
+    const tail=r.reason==="limit"?" Достигнут лимит новых чеков; нажми загрузку ещё раз для продолжения.":r.reason==="page_limit"?" Проверены первые 3 страницы списка.":r.reason==="first_page"?" Проверена первая доступная страница.":r.reason==="repeated_list"?" Lidl повторил страницу; полнота списка не подтверждена.":"";
     return "Добавлено: "+r.loaded+" · уже есть: "+r.skipped+" · страниц: "+r.pages+"."+tail;
   }
   async function api(route,body){
@@ -43,6 +47,19 @@
       error.result=data.result;throw error;
     }return data;
   }
+  function autoControls(){
+    const available=!!lastState?.configured, enabled=!!lastState?.auto_enabled;
+    const button=byId("lidl-auto"), status=byId("lidl-auto-status");
+    button.textContent=enabled?"Выключить автозагрузку":"Включить автозагрузку";
+    button.disabled=busy||!available||(!enabled&&(!lastState?.connected||!lastState?.can_refresh||lastState?.cooldown_until>Date.now()||lastState?.last_result?.status!=="done"));
+    status.textContent=!available?"Сначала настрой подключение Lidl.":enabled
+      ?"Включена. Следующая проверка — около "+new Date(lastState.next_auto_at).toLocaleString("ru-RU")+"."
+      :lastState?.auto_paused_reason?"Приостановлена: "+(messages[lastState.auto_paused_reason]||"Выполни ручную проверку.")
+      :!lastState?.connected?"Выключена. Сначала подключи Lidl."
+      :!lastState?.can_refresh?"Выключена. Lidl не выдал refresh token."
+      :lastState?.last_result?.status!=="done"?"Выключена. Сначала проверь чеки вручную."
+      :"Выключена.";
+  }
   function controls(){
     byId("lidl-start").disabled=busy||!lastState?.configured;
     byId("lidl-finish").disabled=busy;
@@ -51,6 +68,7 @@
     byId("lidl-disconnect").hidden=!lastState?.expires_at;
     byId("lidl-sync").hidden=!lastState?.connected;
     byId("lidl-start").textContent=lastState?.connected?"Повторить вход":"Подключить Lidl";
+    autoControls();
   }
   async function state({preserve=false}={}){
     try{
@@ -61,7 +79,7 @@
         else show("Lidl Plus не подключён. Нажми «Подключить Lidl».");
       }
       const last=byId("lidl-last");
-      last.textContent=lastState.last_sync_at?"Последняя проверка: "+new Date(lastState.last_sync_at).toLocaleString("ru-RU")+". "+summary(lastState.last_result)+(lastState.last_result?.status==="error"?" "+(messages[lastState.last_result.reason]||"Синхронизация остановлена."):""):"";
+      last.textContent=lastState.last_sync_at?"Последняя проверка ("+(lastState.last_result?.source==="auto"?"автоматически":"вручную")+"): "+new Date(lastState.last_sync_at).toLocaleString("ru-RU")+". "+summary(lastState.last_result)+(lastState.last_result?.status==="error"?" "+(messages[lastState.last_result.reason]||"Синхронизация остановлена."):""):"";
       if(lastState.cooldown_until>Date.now()){
         const delay=Math.max(0,lastState.cooldown_until-Date.now());
         if(!preserve)show("Запросы ограничены до "+new Date(lastState.cooldown_until).toLocaleTimeString("ru-RU")+".",true);
@@ -102,11 +120,25 @@
     try{const r=await api("sync",{});show("Проверка завершена. "+summary(r));}
     finally{window.dispatchEvent(new Event("retailomnix:receipts-updated"));await state({preserve:true});}
   });
+  byId("lidl-auto").onclick=()=>action(async()=>{
+    const enabled=!lastState?.auto_enabled;
+    await api("auto",{enabled});
+    await state({preserve:true});
+    show(enabled?"Автоматическая загрузка включена (каждые 6 часов).":"Автоматическая загрузка выключена.");
+  });
   byId("lidl-disconnect").onclick=()=>action(async()=>{
     if(!confirm("Удалить сохранённое подключение Lidl? Чеки в D1 останутся."))return;
     await api("disconnect",{});
     byId("lidl-login-steps").hidden=true;byId("lidl-login-link").removeAttribute("href");byId("lidl-callback").value="";
     await state();
+  });
+  document.addEventListener("visibilitychange",async()=>{
+    if(document.visibilityState!=="visible"||busy)return;
+    const previous=lastState?.last_sync_at;
+    await state({preserve:true});
+    if(previous!==lastState?.last_sync_at&&lastState?.last_result?.source==="auto"){
+      window.dispatchEvent(new Event("retailomnix:receipts-updated"));
+    }
   });
   state();
 })();

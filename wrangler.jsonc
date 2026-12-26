@@ -11,6 +11,9 @@
       "database_id": "1ae8e610-5a83-4e98-a0f2-10d2a7694868"
     }
   ],
+  "triggers": {
+    "crons": ["0 */6 * * *"]
+  },
   "build": {
     "command": "node worker/build-assets.mjs"
   }

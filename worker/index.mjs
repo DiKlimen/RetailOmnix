@@ -1,6 +1,6 @@
 import assets from "./generated-assets.mjs";
 import { SCHEMA, validId, getReceiptId, boundedText, storeReceipt } from "./storage.mjs";
-import { handleLidl } from "./lidl-sync.mjs";
+import { handleLidl, LIDL_AUTO_CRON } from "./lidl-sync.mjs";
 
 const PAGE_SIZE = 8;
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'";
@@ -58,6 +58,12 @@ async function receipts(request, env, url) {
   } catch { return json({ error:"database_unavailable" }, 503); }
 }
 export default {
+  async scheduled(controller, env) {
+    if(controller.cron!==LIDL_AUTO_CRON)return;
+    const result=await handleLidl.scheduled(env);
+    // Diagnostic output contains only a fixed status and error code, never account data.
+    console.log("Lidl scheduled sync",result.status,result.reason);
+  },
   async fetch(request, env, ctx) {
     // All assets and APIs are behind Access; fail closed if policy is absent.
     if (!ctx?.access) return json({ error: "access_required" }, 403);

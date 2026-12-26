@@ -34,7 +34,7 @@ function harness(fetcher){
     const request=new Request(url,{method,headers:method==="POST"?{"origin":ORIGIN,"content-type":"application/json"}:undefined,body:method==="POST"?JSON.stringify(body):undefined,...override});
     const result=await handler(request,env,url,reply);return {status:result.status,data:await result.json()};
   }
-  return{env,calls,call,advance:ms=>{now+=ms;},close:()=>env.sql.close()};
+  return{env,calls,call,scheduled:()=>handler.scheduled(env),advance:ms=>{now+=ms;},close:()=>env.sql.close()};
 }
 async function connect(h){
   const start=await h.call("start",{});
@@ -179,4 +179,86 @@ test("wrong encryption key cannot access stored tokens or contact Lidl",async()=
   assert.equal((await h.call("sync",{})).data.error,"lidl_key_mismatch");
   assert.equal(h.calls.length,1);
   h.close();
+});
+
+test("schedule requires explicit opt-in, valid refresh support and successful manual sync",async()=>{
+  const h=harness(url=>url.endsWith("/connect/token")?reply({access_token:ACCESS,refresh_token:REFRESH,expires_in:3600}):reply([]));
+  await connect(h);
+  assert.equal((await h.call("status")).data.auto_enabled,false);
+  assert.equal((await h.call("auto",{enabled:"yes"})).data.error,"lidl_auto_invalid");
+  assert.equal((await h.call("auto",{enabled:true})).data.error,"lidl_auto_check_required");
+  assert.equal((await h.scheduled()).reason,"disabled");
+  assert.equal(h.calls.length,1);
+  await h.call("sync",{});
+  assert.equal((await h.call("auto",{enabled:true})).data.auto_enabled,true);
+  const state=(await h.call("status")).data;
+  assert.equal(state.auto_enabled,true);assert.ok(state.next_auto_at>0);
+  assert.equal((await h.call("auto",{enabled:false})).data.auto_enabled,false);
+  assert.equal((await h.scheduled()).reason,"disabled");
+  assert.equal(h.calls.length,2);
+  h.close();
+});
+
+test("scheduled sync refreshes expired token, checks one page, saves new receipts without duplicates",async()=>{
+  let ids=["known"], rotations=0;
+  const h=harness((url,opts)=>{
+    if(url.endsWith("/connect/token")){
+      if(opts.body.get("grant_type")==="refresh_token")rotations++;
+      return reply({access_token:ACCESS,refresh_token:REFRESH,expires_in:3600});
+    }
+    const u=new URL(url);
+    if(u.pathname.endsWith("/tickets"))return reply(u.searchParams.get("skip")==="0"?ids.map(id=>({id})):[]);
+    return reply(receipt(u.pathname.split("/").at(-1)));
+  });
+  await connect(h);
+  await storeReceipt(h.env.DB,"known",JSON.stringify(receipt("known")));
+  await h.call("sync",{});
+  assert.equal((await h.call("auto",{enabled:true})).status,200);
+  ids=["new1","new2","known"];h.advance(6*3600*1000);
+  const first=await h.scheduled();
+  assert.equal(first.status,"done");assert.equal(first.source,"auto");
+  assert.equal(first.pages,1);assert.equal(first.loaded,2);assert.equal(first.skipped,1);
+  assert.equal(rotations,1);
+  const status=(await h.call("status")).data;
+  assert.equal(status.last_result.source,"auto");assert.equal(status.auto_enabled,true);
+  const second=await h.scheduled();assert.equal(second.loaded,0);assert.equal(second.skipped,3);
+  assert.equal(h.env.sql.prepare("SELECT COUNT(*) AS n FROM receipts_v1").get().n,3);
+  assert.equal((await h.call("disconnect",{})).status,200);
+  assert.equal((await h.scheduled()).reason,"disabled");
+  assert.equal(h.env.sql.prepare("SELECT COUNT(*) AS n FROM receipts_v1").get().n,3);
+  h.close();
+});
+
+for (const upstream of [403,429,500]) test("scheduled upstream "+upstream+" pauses automatic calls until explicit recovery",async()=>{
+  let fail=false;
+  const h=harness(url=>url.endsWith("/connect/token")?reply({access_token:ACCESS,refresh_token:REFRESH,expires_in:3600}):fail?reply({},upstream):reply([]));
+  await connect(h);await h.call("sync",{});await h.call("auto",{enabled:true});
+  fail=true;
+  const result=await h.scheduled();assert.equal(result.status,"error");
+  const count=h.calls.length;assert.equal((await h.call("status")).data.auto_enabled,false);
+  h.advance(24*3600*1000);assert.equal((await h.scheduled()).reason,"disabled");assert.equal(h.calls.length,count);
+  assert.equal((await h.call("auto",{enabled:true})).data.error,"lidl_auto_check_required");
+  h.close();
+});
+
+test("manual failure pauses enabled automation; reauthorization does not enable it",async()=>{
+  let fail=false;
+  const h=harness(url=>url.endsWith("/connect/token")?reply({access_token:ACCESS,refresh_token:REFRESH,expires_in:3600}):fail?reply({},403):reply([]));
+  await connect(h);await h.call("sync",{});await h.call("auto",{enabled:true});
+  fail=true;await h.call("sync",{});assert.equal((await h.call("status")).data.auto_enabled,false);
+  fail=false;await connect(h);
+  const status=(await h.call("status")).data;assert.equal(status.auto_enabled,false);assert.equal(status.last_result,null);
+  assert.equal((await h.call("auto",{enabled:true})).data.error,"lidl_auto_check_required");
+  h.close();
+});
+
+test("scheduled event skips if no key or another sync owns the lease",async()=>{
+  const h=harness(url=>url.endsWith("/connect/token")?reply({access_token:ACCESS,refresh_token:REFRESH,expires_in:3600}):reply([]));
+  await connect(h);await h.call("sync",{});await h.call("auto",{enabled:true});
+  const count=h.calls.length;
+  h.env.sql.prepare("INSERT INTO lidl_lease_v1 VALUES (1,?,?)").run("other",Date.now()+60000);
+  assert.equal((await h.scheduled()).reason,"lidl_busy");
+  assert.equal((await h.call("status")).data.auto_enabled,true);
+  delete h.env.LIDL_TOKEN_KEY;assert.equal((await h.scheduled()).reason,"lidl_key_required");
+  assert.equal(h.calls.length,count);h.close();
 });

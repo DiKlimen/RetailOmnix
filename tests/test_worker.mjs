@@ -37,7 +37,7 @@ function save(env, raw, origin = ORIGIN) {
 }
 test("unauthenticated requests are denied before any database operation", async () => {
   const env = { DB:{prepare(){ assert.fail("D1 must not be queried"); }} };
-  for (const path of ["/", "/api/health", "/api/receipts", "/api/lidl/status", "/app.js", "/cloud.js"]) {
+  for (const path of ["/", "/api/health", "/api/receipts", "/api/lidl/status", "/api/lidl/auto", "/app.js", "/cloud.js"]) {
     const res = await call(path, env, "GET", {});
     assert.equal(res.status,403);
     assert.deepEqual(await res.json(),{error:"access_required"});
@@ -51,10 +51,12 @@ test("cloud UI uses shared assets, same-origin API and no destructive controls",
   assert.match(res.headers.get("content-security-policy"),/connect-src 'self'/);
   assert.equal(res.headers.get("cache-control"),"no-store");
   const html = await res.text();
-  assert.match(html,/Облачная база · v0\.3\.1/);
+  assert.match(html,/Облачная база · v0\.3\.2/);
   assert.match(html,/cloud\.js\?v=/);
   assert.match(html,/lidl-ui\.js\?v=/);
   assert.match(html,/Подключение Lidl Plus/);
+  assert.match(html,/Автоматическая загрузка/);
+  assert.match(html,/id="lidl-auto"/);
   assert.match(html,/<section class="panel" hidden><h2>Управление базой/);
   assert.doesNotMatch(html,/connect-src 'none'/);
   assert.doesNotMatch(html,/Данные хранятся в этом браузере/);
