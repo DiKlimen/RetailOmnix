@@ -13,11 +13,13 @@ function json(body, status = 200, extra = {}) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
+    // Fail closed if Access is ever disabled or the request bypasses its policy.
+    if (!ctx?.access) return json({ error: "access_required" }, 403);
     const { pathname } = new URL(request.url);
     if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405, { Allow: "GET" });
     if (pathname === "/") {
-      return json({ app: "RetailOmnix", stage: "cloud-bootstrap", receipts_enabled: false });
+      return json({ app: "RetailOmnix", stage: "cloud-bootstrap", access: "authenticated", receipts_enabled: false });
     }
     if (pathname === "/api/health") {
       try {

@@ -1,13 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import worker from "../worker/index.mjs";
-const call = (path, env = {}, method = "GET") =>
-  worker.fetch(new Request("https://test.invalid" + path, { method }), env);
+const call = (path, env = {}, method = "GET", ctx = { access: {} }) =>
+  worker.fetch(new Request("https://test.invalid" + path, { method }), env, ctx);
+
+test("unauthenticated requests are denied before any database operation", async () => {
+  const res = await call("/api/health", { DB: { prepare() { assert.fail("D1 must not be queried"); } } }, "GET", {});
+  assert.equal(res.status, 403);
+  assert.deepEqual(await res.json(), { error: "access_required" });
+  assert.equal((await call("/", {}, "GET", {})).status, 403);
+});
 
 test("bootstrap exposes status only", async () => {
   const res = await call("/");
   assert.equal(res.status, 200);
-  assert.equal((await res.json()).receipts_enabled, false);
+  assert.deepEqual(await res.json(), { app: "RetailOmnix", stage: "cloud-bootstrap", access: "authenticated", receipts_enabled: false });
   assert.equal(res.headers.get("cache-control"), "no-store");
 });
 test("D1 health check executes a constant read-only query", async () => {
