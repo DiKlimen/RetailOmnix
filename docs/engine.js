@@ -1,0 +1,160 @@
+/* Browser-only receipt parser, adapted from Lidl Plus API Tester v5.
+   No HTML is rendered and no network API is called. Money uses exact decimal arithmetic. */
+"use strict";
+const RetailEngine = (() => {
+  const LINE=/^purchase_list_line_(\d+)$/;
+  const MONEY=/([-+]?(?:\d{1,3}(?:\.\d{3})+|\d+),\d{2}|[-+]?\d+\.\d{2})\s*(?:[A-Z])?\s*$/;
+  const WEIGHT=/^\d+(?:[,.]\d+)?\s*kg\s*[x×]\s*\d+(?:[,.]\d+)?\s*EUR\s*\/\s*kg\s*$/i;
+  const DEPOSIT=/^-?\d+(?:[,.]\d+)?\s*[x×]\s*\d+(?:[,.]\d+)?\s*$/i;
+  const DISCOUNTS=new Set(["preisvorteil","lidl plus rabatt","rabattaktion"]);
+  const object=v=>v!==null&&typeof v==="object"&&!Array.isArray(v);
+  function dec(v){
+    let s=String(v).trim().replace(/\s/g,"");
+    if(s.includes(","))s=s.replace(/\./g,"").replace(",",".");
+    const m=/^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/.exec(s);
+    if(!m||!(m[2]||m[3])||s.length>80)throw Error("Некорректное число.");
+    const exp=Number(m[4]||0);
+    if(!Number.isInteger(exp)||Math.abs(exp)>30)throw Error("Некорректное число.");
+    let n=BigInt((m[2]||"0")+(m[3]||""))*(m[1]==="-"?-1n:1n),p=(m[3]||"").length-exp;
+    if(p<0){n*=10n**BigInt(-p);p=0;}
+    return [n,p];
+  }
+  function plain([n,p]){
+    const sign=n<0n?"-":"",s=(n<0n?-n:n).toString().padStart(p+1,"0");
+    return sign+(p?s.slice(0,-p)+"."+s.slice(-p):s);
+  }
+  function round(n,d){
+    if(d===0n)throw Error("Деление на ноль.");
+    const negative=(n<0n)!==(d<0n);n=n<0n?-n:n;d=d<0n?-d:d;
+    const r=(n*2n+d)/(2n*d),out=Number(negative?-r:r);
+    if(!Number.isSafeInteger(out))throw Error("Слишком большое число.");
+    return out;
+  }
+  function cents(v){const [n,p]=dec(v);return round(n*100n,10n**BigInt(p));}
+  function quantity(v){const d=dec(v);if(!d[0])throw Error("Нулевое количество.");return plain(d);}
+  function multiply(unit,q){const [n,p]=dec(q);return round(BigInt(unit)*n,10n**BigInt(p));}
+  function divide(total,q){const [n,p]=dec(q);return round(BigInt(total)*10n**BigInt(p),n);}
+  function equal(a,b){const [n,p]=dec(a),[m,q]=dec(b);return n*10n**BigInt(q)===m*10n**BigInt(p);}
+  function sumQuantity(rs){let n=0n,p=0;for(const x of rs){const [m,q]=dec(x.quantity);const k=Math.max(p,q);n=n*10n**BigInt(k-p)+m*10n**BigInt(k-q);p=k;}return plain([n,p]);}
+  const euro=v=>(v/100).toFixed(2);
+  // Parse only receipt span text and attributes. A tokenizer avoids executing HTML
+  // or loading resources, including in browsers. Unknown entities are left literal.
+  const ents={amp:"&",lt:"<",gt:">",quot:'"',apos:"'",nbsp:"\u00a0",auml:"ä",ouml:"ö",uuml:"ü",Auml:"Ä",Ouml:"Ö",Uuml:"Ü",szlig:"ß",times:"×",euro:"€",ndash:"–",mdash:"—",copy:"©",reg:"®",hellip:"…",shy:"\u00ad",rsquo:"’",lsquo:"‘",bdquo:"„",ldquo:"“",rdquo:"”"};
+  function decode(s){return String(s).replace(/&(#x[\da-f]+|#\d+|[A-Za-z][A-Za-z0-9]+);/gi,(all,x)=>{if(x[0]==="#"){const n=x[1].toLowerCase()==="x"?parseInt(x.slice(2),16):Number(x.slice(1));return n>0&&n<=0x10ffff&&!(n>=0xd800&&n<=0xdfff)?String.fromCodePoint(n):"�";}return Object.hasOwn(ents,x)?ents[x]:all;});}
+  function groups(html){
+    const map=new Map(),stack=[];
+    const tokens=/<!--[\s\S]*?-->|<![^>]*>|<\/?[A-Za-z][\w:-]*(?:\s+(?:"[^"]*"|'[^']*'|[^'"<>])*)?\s*\/?>|[^<]+|</g;
+    const voids=new Set(["area","base","br","col","embed","hr","img","input","link","meta","param","source","track","wbr"]);
+    for(const t of html.matchAll(tokens)){
+      const s=t[0];if(s.startsWith("<!"))continue;
+      if(/^<\//.test(s)){const tag=/^<\/([\w:-]+)/.exec(s)?.[1].toLowerCase();for(let i=stack.length-1;i>=0;i--)if(stack[i].tag===tag){stack.length=i;break;}continue;}
+      const start=/^<([\w:-]+)([\s\S]*?)\/?>$/.exec(s);
+      if(start){const tag=start[1].toLowerCase(),attrs=Object.create(null);for(const m of start[2].matchAll(/([^\s=/'"<>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s<>]+)))?/g))attrs[m[1].toLowerCase()]=decode(m[2]??m[3]??m[4]??"");
+        let node=null;
+        if(tag==="span"&&LINE.test(attrs.id||"")){node={attrs,text:[]};if(!map.has(attrs.id))map.set(attrs.id,[]);map.get(attrs.id).push(node);}
+        if(!voids.has(tag)&&!s.endsWith("/>"))stack.push({tag,node});
+        continue;
+      }
+      if(stack.some(x=>x.tag==="script"||x.tag==="style"))continue;
+      for(let i=stack.length-1;i>=0;i--)if(stack[i].node){stack[i].node.text.push(decode(s));break;}
+    }
+    return [...map.entries()].sort((a,b)=>Number(LINE.exec(a[0])[1])-Number(LINE.exec(b[0])[1]));
+  }
+  function item(line,art,name,qty,unit,gross,tax,warnings,qtyUnit){
+    name=String(name||"").trim();art=String(art||"").trim()||null;
+    if(!art)warnings.push(line+": нет артикула.");
+    return {line_id:line,art_id:art,name,quantity:qty,unit_cents:unit,gross_cents:gross,tax_type:String(tax||""),kind:/^(pfand|leergut)/i.test(name)?"deposit":"product",quantity_unit:qtyUnit||(equal(qty,Math.trunc(Number(qty)))?"piece":"unknown")};
+  }
+  function adjustment(line,description,amount,promotion_id=null,linked_line=null,attribution="unallocated",kind="other"){return {line_id:line,description,amount_cents:amount,promotion_id,linked_line,attribution,kind};}
+  function parseHTML(html){
+    const items=[],adjustments=[],warnings=[];let previousProduct=null,previousArticle=null,previousReturn=null;
+    for(const [line,nodes] of groups(html)){
+      const text=nodes.map(n=>n.text.join("")).join("").trim(),attrs=nodes.map(n=>n.attrs),a=attrs.find(x=>x["data-art-id"]||x["data-art-description"]),promo=attrs.find(x=>x["data-promotion-id"])?.["data-promotion-id"]||null,match=MONEY.exec(text);
+      if(a){
+        let qty,unit,expected;
+        try{qty=quantity(a["data-art-quantity"]||"1");unit=cents(a["data-unit-price"]);expected=multiply(unit,qty);}catch{warnings.push(line+": не удалось разобрать количество или цену.");previousProduct=previousArticle=previousReturn=null;continue;}
+        if(WEIGHT.test(text)){
+          if(previousArticle&&previousArticle.art_id===String(a["data-art-id"]||"").trim()&&previousArticle.name===String(a["data-art-description"]||"").trim()&&equal(previousArticle.quantity,qty)&&previousArticle.unit_cents===unit&&Number(LINE.exec(line)[1])===Number(LINE.exec(previousArticle.line_id)[1])+1)previousArticle.quantity_unit="kg";
+          else warnings.push(line+": весовая строка без совпадающей основной позиции.");
+          previousArticle=previousReturn=null;continue;
+        }
+        const gross=match?cents(match[1]):expected;
+        if(gross!==expected)warnings.push(line+": напечатанная сумма отличается от цены × количество.");
+        if(!match)warnings.push(line+": сумма рассчитана из цены и количества.");
+        const row=item(line,a["data-art-id"],a["data-art-description"],qty,unit,gross,a["data-tax-type"],warnings);
+        items.push(row);previousArticle=row;previousProduct=row.kind==="product"?row:null;previousReturn=null;
+      }else if(DEPOSIT.test(text)&&previousReturn){
+        const [left,right]=text.split(/[x×]/);let explained;
+        try{const [n,p]=dec(left),[m,q]=dec(right);explained=-Math.abs(round(n*m*100n,10n**BigInt(p+q)));}catch{explained=null;}
+        if(explained!==previousReturn.amount_cents)warnings.push(line+": детализация возврата Pfand не совпала с суммой.");
+        previousProduct=previousArticle=previousReturn=null;
+      }else if(match){
+        const amount=cents(match[1]),desc=text.slice(0,match.index).trim(),lower=desc.toLocaleLowerCase("de");
+        if(/^(pfandrückgabe|pfand-rückgabe|leergutrückgabe)/.test(lower)){previousReturn=adjustment(line,desc,amount,promo,null,"deposit_return","deposit_return");adjustments.push(previousReturn);previousProduct=previousArticle=null;continue;}
+        const discount=DISCOUNTS.has(lower)||!!promo||attrs.some(x=>(x.class||"").split(/\s+/).includes("discount"));
+        const adjacent=discount&&previousProduct&&amount<0&&DISCOUNTS.has(lower);
+        adjustments.push(adjustment(line,desc,amount,promo,adjacent?previousProduct.line_id:null,adjacent?"adjacent_heuristic":"unallocated",discount?"discount":"other"));
+        if(!adjacent)previousProduct=null;previousArticle=previousReturn=null;
+      }else if(text&&text!=="EUR"&&text!=="€"){warnings.push(line+": нераспознанная строка покупки.");previousProduct=previousArticle=previousReturn=null;}
+    }
+    if(!items.length)warnings.push("Не найдено товарных строк HTML.");
+    return {items,adjustments,warnings};
+  }
+  function parseNative(rows){
+    const items=[],adjustments=[],warnings=[];
+    rows.forEach((r,i)=>{
+      const line="native_"+(i+1);
+      if(!object(r)){warnings.push(line+": неизвестный формат.");return;}
+      let qty,unit,gross;
+      try{qty=quantity(r.quantity||"1");unit=cents(r.currentUnitPrice);gross=r.originalAmount!=null?cents(r.originalAmount):multiply(unit,qty);}catch{warnings.push(line+": не удалось разобрать цену.");return;}
+      items.push(item(line,r.codeInput,r.name,qty,unit,gross,r.taxGroupName,warnings,r.isWeight===true?"kg":"piece"));
+      if(r.discounts!=null&&!Array.isArray(r.discounts))warnings.push(line+": неизвестный формат скидок.");
+      (Array.isArray(r.discounts)?r.discounts:[]).forEach((d,j)=>{try{adjustments.push(adjustment(line+"_discount_"+(j+1),String(d.description||""),-Math.abs(cents(d.amount)),null,line,"native_item","discount"));}catch{warnings.push(line+": неизвестный формат скидки.");}});
+      if(r.deposit!=null&&(!object(r.deposit)&&!Array.isArray(r.deposit)||Object.keys(r.deposit).length))warnings.push(line+": вложенный Pfand требует проверки в исходном JSON.");
+    });
+    if(!items.length)warnings.push("Не найдено товарных строк NATIVE.");
+    return {items,adjustments,warnings};
+  }
+  function parse(raw){
+    if(!object(raw)||!raw.id||!["string","number"].includes(typeof raw.id)||!((Array.isArray(raw.itemsLine)&&raw.itemsLine.length)||typeof raw.htmlPrintedReceipt==="string"))throw Error("Нужен исходный подробный JSON чека.");
+    const total=cents(raw.totalAmount);
+    const {items,adjustments,warnings}=Array.isArray(raw.itemsLine)&&raw.itemsLine.length?parseNative(raw.itemsLine):parseHTML(raw.htmlPrintedReceipt);
+    const linked=new Map();
+    for(const a of adjustments)if(a.linked_line)linked.set(a.linked_line,(linked.get(a.linked_line)||0)+a.amount_cents);
+    for(const i of items){const change=linked.get(i.line_id)||0;i.discount_cents=-change;i.net_cents=i.gross_cents+change;i.net_unit_cents=change?divide(i.net_cents,i.quantity):i.unit_cents;}
+    const calculated=items.reduce((s,i)=>s+i.gross_cents,0)+adjustments.reduce((s,a)=>s+a.amount_cents,0),delta=calculated-total;
+    if(delta)warnings.push("Сумма строк не совпала с итогом: разница "+euro(delta)+" EUR.");
+    if(adjustments.some(a=>a.attribution==="unallocated"))warnings.push("Есть нераспределённые корректировки; цена товара не включает общую скидку.");
+    const receipt={receipt_id:String(raw.id),purchased_at:String(raw.date||""),store_name:String(raw.store?.name||"Lidl"),total_cents:total,calculated_cents:calculated,delta_cents:delta,points:raw.collectingModel?.points??null,status:!warnings.length&&items.length?"ok":"review",warnings:JSON.stringify(warnings)};
+    return {receipt,items,adjustments,raw};
+  }
+  function filtered(records,start="",end=""){
+    if(start&&end&&start>end)throw Error("Начальная дата позже конечной.");
+    return records.filter(({receipt:r})=>(!start||r.purchased_at.slice(0,10)>=start)&&(!end||r.purchased_at.slice(0,10)<=end));
+  }
+  const key=i=>JSON.stringify([i.art_id,i.name,i.quantity_unit||"unknown"]);
+  function dashboard(records,start,end){
+    const all=filtered(records,start,end).slice().sort((a,b)=>a.receipt.purchased_at.localeCompare(b.receipt.purchased_at));
+    const groups=new Map(),months=new Map(),discounts=[];
+    const stats={total_cents:0,receipts:all.length,reconciled:0,review:0,unique_codes:0,variants:0,lines:0,discount_cents:0,deposit_return_cents:0,absolute_delta_cents:0};
+    for(const {receipt:r,items,adjustments} of all){
+      stats.total_cents+=r.total_cents;stats.reconciled+=r.status==="ok"?1:0;stats.review+=r.status!=="ok"?1:0;stats.lines+=items.length;stats.absolute_delta_cents+=Math.abs(r.delta_cents);
+      const month=r.purchased_at.slice(0,7)||"unknown",v=months.get(month)||{month,total_cents:0,receipts:0};v.total_cents+=r.total_cents;v.receipts++;months.set(month,v);
+      for(const a of adjustments)if(a.amount_cents<0){if(a.kind==="discount")stats.discount_cents-=a.amount_cents;if(a.kind==="deposit_return")stats.deposit_return_cents-=a.amount_cents;}
+      for(const i of items)if(i.kind==="product"&&i.art_id){const k=key(i);if(!groups.has(k))groups.set(k,[]);groups.get(k).push({...i,...r});}
+    }
+    const products=[];
+    for(const list of groups.values()){
+      const first=list[0],trusted=list.filter(i=>i.status==="ok"&&Number(i.quantity)>0&&i.net_unit_cents!=null),last=trusted.at(-1),prices=trusted.map(i=>i.net_unit_cents);
+      products.push({art_id:first.art_id,name:first.name,unit:first.quantity_unit||"unknown",quantity:sumQuantity(list),receipts:new Set(list.map(r=>r.receipt_id)).size,lines:list.length,spent_cents:list.reduce((s,r)=>s+r.net_cents,0),last_cents:last?.net_unit_cents??null,last_before_cents:last?.unit_cents??null,latest:last?.purchased_at??null,min_cents:prices.length?prices.reduce((a,b)=>Math.min(a,b)):null,max_cents:prices.length?prices.reduce((a,b)=>Math.max(a,b)):null});
+    }
+    stats.unique_codes=new Set(products.map(p=>p.art_id)).size;stats.variants=products.length;
+    return {stats,products:products.sort((a,b)=>b.spent_cents-a.spent_cents||a.name.localeCompare(b.name)),receipts:all.map(x=>x.receipt).reverse(),months:[...months.values()].sort((a,b)=>a.month.localeCompare(b.month))};
+  }
+  function history(records,art,name,unit,start,end){
+    return filtered(records,start,end).flatMap(({receipt:r,items})=>items.filter(i=>i.kind==="product"&&i.art_id===art&&i.name===name&&(i.quantity_unit||"unknown")===unit).map(i=>({...i,purchased_at:r.purchased_at,store_name:r.store_name,status:r.status}))).sort((a,b)=>a.purchased_at.localeCompare(b.purchased_at));
+  }
+  function unpack(payload){const list=Array.isArray(payload)?payload:Array.isArray(payload?.receipts)?payload.receipts:[payload];if(!list.length||list.length>10000)throw Error("Нужно от 1 до 10000 чеков в файле.");return list;}
+  return {parse,dashboard,history,unpack,cents,quantity};
+})();
+if(typeof module!=="undefined"&&module.exports)module.exports=RetailEngine;
