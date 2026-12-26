@@ -10,3 +10,6 @@ raw/
 __pycache__/
 .venv/
 .pytest_cache/
+
+.wrangler/
+worker/generated-assets.mjs

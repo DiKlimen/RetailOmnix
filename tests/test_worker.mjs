@@ -1,37 +1,109 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import worker from "../worker/index.mjs";
-const call = (path, env = {}, method = "GET", ctx = { access: {} }) =>
-  worker.fetch(new Request("https://test.invalid" + path, { method }), env, ctx);
+import { execFileSync } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
+execFileSync(process.execPath,[fileURLToPath(new URL("../worker/build-assets.mjs",import.meta.url))]);
+const worker = (await import("../worker/index.mjs")).default;
+const ORIGIN = "https://test.invalid";
+const call = (path, env = {}, method = "GET", ctx = { access: {} }, init = {}) =>
+  worker.fetch(new Request(ORIGIN + path, { method, ...init }), env, ctx);
 
+function fixture(id = "test-1", totalAmount=2.49) {
+  return { id, date:"2026-01-03T11:00:00", totalAmount, store:{name:"Test Shop"}, itemsLine:[{codeInput:"001",name:"Test item",quantity:1,currentUnitPrice:totalAmount,originalAmount:totalAmount}] };
+}
+// Real in-memory SQLite exercises the actual schema, parameter bindings,
+// UPSERT and pagination; a compact adapter emulates D1's batch transaction.
+function fixtureDB() {
+  const sql = new DatabaseSync(":memory:");
+  function prepare(code, args = []) {
+    return {
+      bind(...values) { return prepare(code, values); },
+      async first() { return sql.prepare(code).get(...args); },
+      execute() { const statement=sql.prepare(code);return /^\s*SELECT/i.test(code) ? { results:statement.all(...args) } : { meta:statement.run(...args) }; }
+    };
+  }
+  return { sql, DB:{
+    prepare,
+    async batch(statements) {
+      sql.exec("BEGIN");
+      try { const result=statements.map(s=>s.execute()); sql.exec("COMMIT"); return result; }
+      catch(e) { sql.exec("ROLLBACK"); throw e; }
+    }
+  } };
+}
+function save(env, raw, origin = ORIGIN) {
+  return call("/api/receipts", env, "POST", { access:{} }, { headers:{"content-type":"application/json",origin},body:JSON.stringify(raw) });
+}
 test("unauthenticated requests are denied before any database operation", async () => {
-  const res = await call("/api/health", { DB: { prepare() { assert.fail("D1 must not be queried"); } } }, "GET", {});
-  assert.equal(res.status, 403);
-  assert.deepEqual(await res.json(), { error: "access_required" });
-  assert.equal((await call("/", {}, "GET", {})).status, 403);
+  const env = { DB:{prepare(){ assert.fail("D1 must not be queried"); }} };
+  for (const path of ["/", "/api/health", "/api/receipts", "/app.js", "/cloud.js"]) {
+    const res = await call(path, env, "GET", {});
+    assert.equal(res.status,403);
+    assert.deepEqual(await res.json(),{error:"access_required"});
+  }
+  assert.equal((await call("/api/receipts", env, "POST", {})).status,403);
 });
-
-test("bootstrap exposes status only", async () => {
+test("cloud UI uses shared assets, same-origin API and no destructive controls", async () => {
   const res = await call("/");
-  assert.equal(res.status, 200);
-  assert.deepEqual(await res.json(), { app: "RetailOmnix", stage: "cloud-bootstrap", access: "authenticated", receipts_enabled: false });
-  assert.equal(res.headers.get("cache-control"), "no-store");
+  assert.equal(res.status,200);
+  assert.match(res.headers.get("content-type"),/text\/html/);
+  assert.match(res.headers.get("content-security-policy"),/connect-src 'self'/);
+  assert.equal(res.headers.get("cache-control"),"no-store");
+  const html = await res.text();
+  assert.match(html,/Облачная база · v0\.3\.0/);
+  assert.match(html,/cloud\.js\?v=/);
+  assert.match(html,/<section class="panel" hidden><h2>Управление базой/);
+  assert.doesNotMatch(html,/connect-src 'none'/);
+  assert.doesNotMatch(html,/Данные хранятся в этом браузере/);
+  for (const path of ["/app.js","/cloud.js","/engine.js","/style.css"]) assert.equal((await call(path)).status,200);
+  assert.equal((await call("/constructor")).status,404);
 });
 test("D1 health check executes a constant read-only query", async () => {
-  const res = await call("/api/health", { DB: { prepare(sql) {
-    assert.equal(sql, "SELECT 1 AS ok");
-    return { async first() { return { ok: 1 }; } };
-  } } });
-  assert.equal(res.status, 200);
-  assert.deepEqual(await res.json(), { status: "ok", database: "connected" });
+  const res = await call("/api/health",{ DB:{ prepare(sql){ assert.equal(sql,"SELECT 1 AS ok");return {async first(){return {ok:1};}}; } } });
+  assert.equal(res.status,200);
+  assert.deepEqual(await res.json(),{status:"ok",database:"connected"});
 });
-test("health failures do not expose internal errors", async () => {
-  const res = await call("/api/health", { DB: { prepare() { throw new Error("private diagnostic"); } } });
-  assert.equal(res.status, 503);
-  assert.deepEqual(await res.json(), { status: "unavailable", database: "unavailable" });
+test("health and receipt failures do not expose internal errors", async () => {
+  const env = { DB:{prepare(){throw Error("private diagnostic");}} };
+  assert.deepEqual(await (await call("/api/health",env)).json(),{status:"unavailable",database:"unavailable"});
+  const list=await call("/api/receipts",env);
+  assert.equal(list.status,503);
+  assert.deepEqual(await list.json(),{error:"database_unavailable"});
 });
-test("unimplemented receipt routes and mutations are rejected", async () => {
-  assert.equal((await call("/api/receipts")).status, 404);
-  assert.equal((await call("/api/receipts", {}, "POST")).status, 405);
-  assert.equal((await call("/api/health", {}, "POST")).status, 405);
+test("first list initializes an empty DB and saves original raw JSON without duplicates", async () => {
+  const env=fixtureDB();
+  assert.deepEqual(await (await call("/api/receipts",env)).json(),{receipts:[],next:null});
+  const sample=fixture();
+  assert.equal((await save(env,sample)).status,200);
+  assert.equal((await save(env,sample)).status,200);
+  let list=await (await call("/api/receipts",env)).json();
+  assert.deepEqual(list.receipts.map(JSON.parse),[sample]);
+  assert.equal((await save(env,fixture("test-1",3.49))).status,200);
+  list=await (await call("/api/receipts",env)).json();
+  assert.equal(list.receipts.length,1);
+  assert.equal(JSON.parse(list.receipts[0]).totalAmount,3.49);
+  env.sql.close();
+});
+test("pagination walks every receipt exactly once", async () => {
+  const env=fixtureDB();
+  for(let i=0;i<19;i++)assert.equal((await save(env,fixture(String(i).padStart(3,"0")))).status,200);
+  const ids=[]; let cursor="";
+  do{
+    const list=await (await call("/api/receipts?"+new URLSearchParams({after:cursor}),env)).json();
+    ids.push(...list.receipts.map(x=>JSON.parse(x).id));cursor=list.next;
+  }while(cursor!==null);
+  assert.deepEqual(ids,Array.from({length:19},(_,i)=>String(i).padStart(3,"0")));
+  env.sql.close();
+});
+test("mutations require same-origin JSON and reject malformed or oversized input", async () => {
+  const env=fixtureDB();
+  assert.equal((await save(env,fixture(),"https://other.invalid")).status,403);
+  assert.equal((await call("/api/receipts",env,"POST",{access:{}},{headers:{origin:ORIGIN,"content-type":"text/plain"},body:"abc"})).status,415);
+  assert.equal((await save(env,{id:"a",totalAmount:12})).status,400);
+  assert.equal((await save(env,fixture("a\u0000"))).status,400);
+  assert.equal((await save(env,{id:"x",totalAmount:1,htmlPrintedReceipt:"x".repeat(1024*1024)})).status,413);
+  assert.equal((await call("/api/receipts",env,"DELETE")).status,405);
+  assert.deepEqual(await (await call("/api/receipts",env)).json(),{receipts:[],next:null});
+  env.sql.close();
 });

@@ -10,5 +10,8 @@
       "database_name": "retailomnix-db",
       "database_id": "1ae8e610-5a83-4e98-a0f2-10d2a7694868"
     }
-  ]
+  ],
+  "build": {
+    "command": "node worker/build-assets.mjs"
+  }
 }

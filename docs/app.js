@@ -2,6 +2,7 @@
 const $ = id => document.getElementById(id);
 let data = null, page = "overview", rp = 0, pp = 0, viewSerial=0, database=null;
 const pageSize = 30;
+const cloud = globalThis.RetailCloud || null;
 const fmt = new Intl.NumberFormat("ru-RU", {style:"currency",currency:"EUR"});
 const money = v => v === null || v === undefined ? "—" : fmt.format(v/100);
 const num = v => new Intl.NumberFormat("ru-RU").format(v ?? 0);
@@ -26,20 +27,23 @@ function openDatabase(){
 }
 async function db(){if(!database)database=openDatabase().catch(e=>{database=null;throw e;});return database;}
 async function records(){
+  if(cloud)return cloud.records();
   const connection=await db();
   return new Promise((resolve,reject)=>{const tx=connection.transaction("receipts","readonly"),r=tx.objectStore("receipts").getAll();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(Error("Не удалось прочитать локальную базу."));});
 }
 async function putRecords(list){
   if(!list.length)return;
+  if(cloud)return cloud.putRecords(list);
   const connection=await db();
   return new Promise((resolve,reject)=>{const tx=connection.transaction("receipts","readwrite");tx.oncomplete=()=>resolve();tx.onabort=tx.onerror=()=>reject(Error("Не удалось сохранить чеки. Возможно, мало места в браузере."));const s=tx.objectStore("receipts");for(const r of list)s.put(r);});
 }
 async function removeAll(){
+  if(cloud)throw Error("Удаление облачной базы отключено.");
   const connection=await db();
   return new Promise((resolve,reject)=>{const tx=connection.transaction("receipts","readwrite");tx.oncomplete=()=>resolve();tx.onabort=tx.onerror=()=>reject(Error("Не удалось очистить базу."));tx.objectStore("receipts").clear();});
 }
 async function api(path){
-  // Local adapter for the original UI. This function never calls fetch.
+  // The same analytics engine runs locally in both modes.
   const [route,query=""]=path.split("?"),q=new URLSearchParams(query),all=await records();
   if(route==="/api/dashboard")return RetailEngine.dashboard(all,q.get("start"),q.get("end"));
   if(route==="/api/receipt"){const r=all.find(x=>x.receipt.receipt_id===q.get("id"));if(!r)throw Error("Чек не найден.");return RetailEngine.withStore(r);}
@@ -47,6 +51,7 @@ async function api(path){
   throw Error("Неизвестный локальный запрос.");
 }
 async function updateStorage(){
+  if(cloud){try{$("storage-status").textContent="Cloudflare D1 · "+num((await records()).length)+" чеков. Доступны с других устройств после входа.";}catch(e){$("storage-status").textContent=e.message;}return;}
   try{const kept=await navigator.storage?.persisted?.();const estimate=await navigator.storage?.estimate?.();$("storage-status").textContent=(kept?"Постоянное хранение разрешено.":"Браузер может удалить данные при очистке или нехватке места.")+(estimate?.usage!=null?" Использовано origin: "+(estimate.usage/1048576).toFixed(1)+" МБ.":"");}catch{$("storage-status").textContent="Рекомендуется регулярно сохранять резервные копии.";}
 }
 function download(name,text,media){
@@ -57,7 +62,7 @@ function setPage(p){page=p;const names={overview:"Обзор",receipts:"Чеки
 for(const el of document.querySelectorAll("[data-page],[data-go]"))el.onclick=()=>setPage(el.dataset.page||el.dataset.go);
 $("sync-top").onclick=()=>setPage("sync");
 function range(){return new URLSearchParams({start:$("start").value,end:$("end").value});}
-async function refresh(){const serial=++viewSerial;try{const result=await api("/api/dashboard?"+range());if(serial!==viewSerial)return;data=result;rp=pp=0;render();}catch(e){if(serial===viewSerial)toast(e.message,true);}}
+async function refresh(){const serial=++viewSerial;if(cloud)cloud.invalidate();try{const result=await api("/api/dashboard?"+range());if(serial!==viewSerial)return;data=result;rp=pp=0;render();}catch(e){if(serial===viewSerial)toast(e.message,true);}}
 $("apply").onclick=()=>{clearToast();refresh();};$("reset").onclick=()=>{$("start").value=$("end").value="";clearToast();refresh();};
 function table(host,headers,records,handler){
   if(!records.length){host.innerHTML=blank("Пока нет данных для отображения.");return;}
@@ -140,19 +145,29 @@ $("import").onclick=async()=>{
   const files=[...$("files").files,...$("folder").files].filter(f=>/\.json$/i.test(f.name));
   if(!files.length){$("import-result").textContent="Выбери JSON-файлы.";return;}
   busy=true;const btn=$("import");btn.disabled=true;$("clear").disabled=true;
-  let saved=0,review=0,failed=0,duplicates=0;
+  let saved=0,review=0,failed=0,duplicates=0,lastError="";
   try{
     const known=new Set((await records()).map(r=>r.receipt.receipt_id));
     for(let i=0;i<files.length;i++){
       $("import-result").textContent="Импорт "+(i+1)+" / "+files.length;
       let list;try{if(files[i].size>64*1024*1024)throw Error("Файл слишком большой (64 МБ).");list=RetailEngine.unpack(JSON.parse((await files[i].text()).replace(/^\uFEFF/,"")));}catch{failed++;continue;}
       const batch=[];for(const raw of list){try{batch.push(RetailEngine.parse(raw));}catch{failed++;}}
-      // Commit each file atomically, and count only records actually written.
-      try{await putRecords(batch);}catch(e){toast(e.message,true);failed+=batch.length;break;}
-      for(const row of batch){if(known.has(row.receipt.receipt_id))duplicates++;known.add(row.receipt.receipt_id);saved++;review+=row.receipt.status!=="ok"?1:0;}
+      const count=row=>{if(known.has(row.receipt.receipt_id))duplicates++;known.add(row.receipt.receipt_id);saved++;review+=row.receipt.status!=="ok"?1:0;};
+      if(cloud){
+        // Count only individually acknowledged writes. Failed receipts can be re-imported safely.
+        for(let j=0;j<batch.length;j++){
+          $("import-result").textContent="Импорт "+(i+1)+" / "+files.length+" · чек "+(j+1)+" / "+batch.length;
+          try{await putRecords([batch[j]]);count(batch[j]);}catch(e){failed++;lastError=e.message;}
+        }
+      }else{
+        // Commit each local file atomically.
+        try{await putRecords(batch);}catch(e){lastError=e.message;failed+=batch.length;break;}
+        for(const row of batch)count(row);
+      }
     }
     $("import-result").textContent="Обработано: "+saved+" · обновлено существующих: "+duplicates+" · требуют проверки: "+review+" · ошибок: "+failed;
-    if(saved)toast("Импорт завершён. База сохранена в браузере.");
+    if(lastError)toast("Не все чеки сохранены. "+lastError,true);
+    else if(saved)toast(cloud?"Импорт завершён. База сохранена в Cloudflare D1.":"Импорт завершён. База сохранена в браузере.");
   }catch(e){$("import-result").textContent=e.message;toast(e.message,true);}
   finally{busy=false;btn.disabled=false;$("clear").disabled=false;$("files").value="";$("folder").value="";await refresh();await updateStorage();}
 };
@@ -165,7 +180,7 @@ $("export").onclick=async()=>{
     download("receipts.csv","\ufeff"+lines.map(r=>r.map(cell).join(";")).join("\r\n"),"text/csv;charset=utf-8");
   }catch(e){toast(e.message,true);}
 };
-$("persist").onclick=async()=>{try{const granted=await navigator.storage?.persist?.();toast(granted?"Браузер разрешил постоянное хранение.":"Браузер не гарантирует хранение. Используй резервные копии.",!granted);await updateStorage();}catch(e){toast("Не удалось запросить постоянное хранение.",true);}};
-$("clear").onclick=async()=>{if(busy||!confirm("Удалить все чеки из локальной базы этого браузера? Восстановить их можно только из резервной копии или исходных JSON."))return;try{await removeAll();toast("Локальная база очищена.");await refresh();await updateStorage();}catch(e){toast(e.message,true);}};
+$("persist").onclick=async()=>{if(cloud)return;try{const granted=await navigator.storage?.persist?.();toast(granted?"Браузер разрешил постоянное хранение.":"Браузер не гарантирует хранение. Используй резервные копии.",!granted);await updateStorage();}catch(e){toast("Не удалось запросить постоянное хранение.",true);}};
+$("clear").onclick=async()=>{if(cloud||busy||!confirm("Удалить все чеки из локальной базы этого браузера? Восстановить их можно только из резервной копии или исходных JSON."))return;try{await removeAll();toast("Локальная база очищена.");await refresh();await updateStorage();}catch(e){toast(e.message,true);}};
 window.addEventListener("focus",()=>{if(!busy)refresh();});
 (async()=>{setPage("overview");await refresh();await updateStorage();})();
