@@ -3,9 +3,9 @@ import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 const read = p => readFile(new URL(p, import.meta.url), "utf8");
-const [html0, css, engine, app, cloud, lidlUI] = await Promise.all([
+const [html0, css, engine, app, cloud, lidlUI, offersUI, offersModel, offersCSS] = await Promise.all([
   read("../docs/index.html"), read("../docs/style.css"), read("../docs/engine.js"),
-  read("../docs/app.js"), read("./cloud.js"), read("./lidl-ui.js")
+  read("../docs/app.js"), read("./cloud.js"), read("./lidl-ui.js"), read("./offers-ui.js"), read("./offers-model.js"), read("./offers.css")
 ]);
 const key = s => createHash("sha256").update(s).digest("hex").slice(0,12);
 function replaceOnce(s, a, b) {
@@ -13,8 +13,10 @@ function replaceOnce(s, a, b) {
   return s.replace(a,b);
 }
 let html = replaceOnce(html0, "connect-src 'none'", "connect-src 'self'");
-html = replaceOnce(html, `<script src="./app.js?v=${key(app)}" defer></script>`, `<script src="./cloud.js?v=${key(cloud)}" defer></script><script src="./app.js?v=${key(app)}" defer></script><script src="./lidl-ui.js?v=${key(lidlUI)}" defer></script>`);
-html = replaceOnce(html, "Локальная база · v0.2.3", "Облачная база · v0.3.2");
+html = replaceOnce(html, "img-src 'self' data:;", "img-src 'self' data: https://static-coupons.lidlplus.com;");
+html = replaceOnce(html, '</head>', `<link rel="stylesheet" href="./offers.css?v=${key(offersCSS)}"></head>`);
+html = replaceOnce(html, `<script src="./app.js?v=${key(app)}" defer></script>`, `<script src="./cloud.js?v=${key(cloud)}" defer></script><script src="./app.js?v=${key(app)}" defer></script><script src="./lidl-ui.js?v=${key(lidlUI)}" defer></script><script src="./offers-model.js?v=${key(offersModel)}" defer></script><script src="./offers-ui.js?v=${key(offersUI)}" defer></script>`);
+html = replaceOnce(html, "Локальная база · v0.2.3", "Облачная база · v0.4.0");
 html = replaceOnce(html, '<div class="job"><b>Новые чеки</b><p>Для загрузки из аккаунта Lidl пока используй проверенный Python-тестер v5. Затем импортируй новые файлы сюда. GitHub Pages не запускает Python.</p></div>', `<div class="job"><h2>Подключение Lidl Plus</h2><p id="lidl-status" role="status">Проверяем подключение…</p>
   <div class="toolbar"><button id="lidl-start" class="secondary" disabled>Подключить Lidl</button><button id="lidl-sync" class="primary" hidden disabled>Загрузить новые чеки</button><button id="lidl-disconnect" class="text-btn" hidden disabled>Отключить</button></div>
   <div id="lidl-login-steps" hidden><p><a id="lidl-login-link" href="#" target="_blank" rel="noopener noreferrer">Открыть официальный вход Lidl</a></p><p>В Chrome открой DevTools → Network, включи Keep log, затем выполни вход. В списке запросов найди callback и скопируй полный URL com.lidlplus.app://callback с code и state. Вставь его только в это поле.</p><label for="lidl-callback">Callback URL</label><input id="lidl-callback" type="password" autocomplete="off" spellcheck="false" placeholder="com.lidlplus.app://callback?…" /><button id="lidl-finish" class="secondary">Подключить аккаунт</button></div>
@@ -23,6 +25,23 @@ html = replaceOnce(html, '<div class="job"><b>Новые чеки</b><p>Для �
   <button id="lidl-auto" class="secondary" disabled>Включить автозагрузку</button>
   <p class="muted small">Каждые 6 часов, даже при выключенном ПК. Проверяется первая доступная страница Lidl; до 3 новых чеков за запуск. При ошибке автоматические запросы прекращаются до ручного включения.</p></div>
   <p class="muted small">При ручной проверке — до 3 новых чеков за раз. Уже сохранённые ID пропускаются.</p></div>`);
+html = replaceOnce(html, '<button data-page="sync" class="nav">', '<button data-page="offers" class="nav"><span>%</span> Акции Lidl</button><button data-page="sync" class="nav">');
+html = replaceOnce(html, '  <section id="sync" class="page" hidden>', `  <section id="offers" class="page" hidden>
+    <div class="panel">
+      <div class="section-head"><div><h2>Предложения Lidl</h2><p class="muted">Сопоставление с покупками по точному артикулу · независимый каталог</p></div></div>
+      <div class="offers-controls"><label>Филиал<select id="offer-store" aria-label="Филиал"></select></label><button id="offer-sync" class="primary" disabled>Загрузить акции</button></div>
+      <div class="offers-status"><div class="toolbar"><button id="offer-auto" class="secondary" disabled>Включить автосбор для филиала</button><span id="offer-auto-status" class="muted"></span></div>
+      <p class="muted small">Одна проверка выбранного филиала в день. При ошибке автоматические запросы прекращаются. Токен Lidl Plus для каталога не нужен.</p>
+      <p id="offer-last" class="muted"></p><p id="offer-message" role="status"></p></div>
+      <div class="metrics offer-metrics" id="offer-metrics"></div>
+      <div class="toolbar offers-history-toolbar"><label for="offer-snapshot">История каталога</label><select id="offer-snapshot"><option value="">Последний каталог</option></select><button id="offer-more-snapshots" class="secondary" hidden>Ещё даты</button></div>
+      <p id="offer-capture" class="muted small"></p>
+      <div class="toolbar offers-controls"><input id="offer-search" placeholder="Название, бренд или артикул" aria-label="Поиск акций"><select id="offer-filter" aria-label="Фильтр по покупкам"><option value="all">Все предложения</option><option value="mine">Уже покупали</option><option value="frequent">Частые покупки (от 3 чеков)</option><option value="cheaper">Цена ниже последней покупки</option></select><label><input id="offer-show-expired" type="checkbox"> Включая завершённые</label></div>
+      <div id="offer-table" class="table-wrap"></div><div id="offer-pagination" class="pagination"></div>
+      <p class="muted small">Фото и цены из API Lidl, не подтверждение конкретной разновидности упаковки. Зачёркнутая цена — значение Lidl, не обязательно обычная цена. Сравнение с последней оплаченной ценой — ориентир для одиночных предложений с совпадающими единицами (проверенные чеки). Учитывай размер упаковки и условия акции.</p>
+    </div>
+  </section>
+  <section id="sync" class="page" hidden>`);
 html = replaceOnce(html, "Импортируй копию на другом устройстве или после очистки браузера.", "Копия позволяет восстановить историю. Облачные чеки доступны на других устройствах после входа.");
 html = replaceOnce(html, '<button id="persist" class="text-btn">', '<button id="persist" class="text-btn" hidden disabled>');
 html = replaceOnce(html, "Чеки остаются в IndexedDB этого браузера. Приложение не отправляет их в сеть. Доступа по паролю и автоматической синхронизации между устройствами в этой версии нет. Не используй общий браузерный профиль.", "Чеки хранятся в Cloudflare D1 и доступны после входа через Cloudflare Access. Не публикуй исходные чеки и токены на GitHub.");
@@ -34,6 +53,9 @@ const assets = {
   "/style.css": { body:css, type:"text/css; charset=utf-8" },
   "/engine.js": { body:engine, type:"text/javascript; charset=utf-8" },
   "/cloud.js": { body:cloud, type:"text/javascript; charset=utf-8" },
+  "/offers.css": { body:offersCSS, type:"text/css; charset=utf-8" },
+  "/offers-model.js": { body:offersModel, type:"text/javascript; charset=utf-8" },
+  "/offers-ui.js": { body:offersUI, type:"text/javascript; charset=utf-8" },
   "/lidl-ui.js": { body:lidlUI, type:"text/javascript; charset=utf-8" },
   "/app.js": { body:app, type:"text/javascript; charset=utf-8" }
 };

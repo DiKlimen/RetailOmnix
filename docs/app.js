@@ -58,7 +58,7 @@ function download(name,text,media){
   const u=URL.createObjectURL(new Blob([text],{type:media}));
   const a=document.createElement("a");a.href=u;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),1000);
 }
-function setPage(p){page=p;const names={overview:"Обзор",receipts:"Чеки",products:"Товары и цены",sync:"Импорт и копии"};$("page-title").textContent=names[p];for(const el of document.querySelectorAll(".page"))el.hidden=el.id!==p;for(const el of document.querySelectorAll("[data-page]"))el.classList.toggle("active",el.dataset.page===p);$("filters").hidden=p==="sync";$("sync-top").hidden=p==="sync";if(data)render();}
+function setPage(p){page=p;const names={overview:"Обзор",receipts:"Чеки",products:"Товары и цены",offers:"Акции Lidl",sync:"Импорт и копии"};$("page-title").textContent=names[p];for(const el of document.querySelectorAll(".page"))el.hidden=el.id!==p;for(const el of document.querySelectorAll("[data-page]"))el.classList.toggle("active",el.dataset.page===p);$("filters").hidden=p==="sync"||p==="offers";$("sync-top").hidden=p==="sync"||p==="offers";if(data)render();if(p==="offers")window.dispatchEvent(new Event("retailomnix:offers-open"));}
 for(const el of document.querySelectorAll("[data-page],[data-go]"))el.onclick=()=>setPage(el.dataset.page||el.dataset.go);
 $("sync-top").onclick=()=>setPage("sync");
 function range(){return new URLSearchParams({start:$("start").value,end:$("end").value});}
@@ -101,7 +101,7 @@ function renderProducts(){
   const list=data.products.filter(p=>!q||(p.name+" "+p.art_id).toLocaleLowerCase().includes(q));
   list.sort((a,b)=>order==="name"?a.name.localeCompare(b.name):order==="last"?(b.last_cents??-1)-(a.last_cents??-1):order==="receipts"?b.receipts-a.receipts:b.spent_cents-a.spent_cents);
   pp=Math.max(0,Math.min(pp,Math.ceil(list.length/pageSize)-1));const current=list.slice(pp*pageSize,(pp+1)*pageSize);
-  table($("product-table"),[["Название"],["Артикул"],["Количество",1],["Чеков",1],["Последняя цена",1],["Мин. цена",1],["Потрачено",1]],current.map(p=>[esc(p.name),esc(p.art_id),esc(p.quantity+" "+unit(p.unit)),num(p.receipts),esc(money(p.last_cents)),esc(money(p.min_cents)),esc(money(p.spent_cents))]),i=>showProduct(current[i]));paginate($("product-pagination"),list.length,pp,n=>{pp=n;renderProducts();});
+  table($("product-table"),[["Название"],["Артикул"],["Количество",1],["Чеков",1],["Последняя цена",1],["Мин. цена",1],["Потрачено",1]],current.map(p=>[(globalThis.RetailOffers?.imageMarkup(p.art_id)||"")+esc(p.name),esc(p.art_id),esc(p.quantity+" "+unit(p.unit)),num(p.receipts),esc(money(p.last_cents)),esc(money(p.min_cents)),esc(money(p.spent_cents))]),i=>showProduct(current[i]));paginate($("product-pagination"),list.length,pp,n=>{pp=n;renderProducts();});
 }
 $("receipt-search").oninput=$("receipt-status").onchange=$("receipt-store").onchange=()=>{rp=0;renderReceipts();};
 $("product-search").oninput=$("product-sort").onchange=()=>{pp=0;renderProducts();};
@@ -134,6 +134,7 @@ async function showProduct(p){
   try{
     const h=await api("/api/history?"+new URLSearchParams({art:p.art_id,name:p.name,unit:p.unit,start:$("start").value,end:$("end").value}));
     $("detail-body").innerHTML='<p class="muted">Артикул '+esc(p.art_id)+' · '+esc(unit(p.unit))+'</p>'+summary([["Последняя цена",money(p.last_cents)],["Минимум",money(p.min_cents)],["Максимум",money(p.max_cents)],["Потрачено",money(p.spent_cents)]])+historyChart(h)+'<h3 class="detail-sub">История покупок</h3><div id="detail-history" class="table-wrap"></div>';
+    if(globalThis.RetailOffers)globalThis.RetailOffers.addProductHistory(p,$("detail-body"));
     table($("detail-history"),[["Дата"],["Магазин"],["Количество",1],["Цена до",1],["Цена после",1],["Статус"]],h.map(i=>[esc(date(i.purchased_at)),esc(i.store_label||i.store_name||"Lidl"),esc(i.quantity),esc(money(i.unit_cents)),esc(money(i.net_unit_cents)),pill(i.status)]));
   }catch(e){$("detail-body").textContent=e.message;}
 }

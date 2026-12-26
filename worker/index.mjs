@@ -1,9 +1,10 @@
 import assets from "./generated-assets.mjs";
 import { SCHEMA, validId, getReceiptId, boundedText, storeReceipt } from "./storage.mjs";
 import { handleLidl, LIDL_AUTO_CRON } from "./lidl-sync.mjs";
+import { handleOffers, OFFERS_CRON } from "./offers.mjs";
 
 const PAGE_SIZE = 8;
-const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'";
+const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: https://static-coupons.lidlplus.com; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'";
 const securityHeaders = {
   "cache-control": "no-store",
   "x-content-type-options": "nosniff",
@@ -59,6 +60,11 @@ async function receipts(request, env, url) {
 }
 export default {
   async scheduled(controller, env) {
+    if(controller.cron===OFFERS_CRON){
+      const result=await handleOffers.scheduled(env);
+      console.log("Lidl offers scheduled sync",result.status,result.reason||"");
+      return;
+    }
     if(controller.cron!==LIDL_AUTO_CRON)return;
     const result=await handleLidl.scheduled(env);
     // Diagnostic output contains only a fixed status and error code, never account data.
@@ -68,6 +74,7 @@ export default {
     // All assets and APIs are behind Access; fail closed if policy is absent.
     if (!ctx?.access) return json({ error: "access_required" }, 403);
     const url = new URL(request.url), pathname = url.pathname;
+    if (pathname.startsWith("/api/offers/")) return handleOffers(request, env, url, json);
     if (pathname.startsWith("/api/lidl/")) return handleLidl(request, env, url, json);
     if (pathname === "/api/receipts") return receipts(request, env, url);
     if (request.method !== "GET") return methodNotAllowed("GET");
