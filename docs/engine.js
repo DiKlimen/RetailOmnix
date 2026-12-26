@@ -115,6 +115,33 @@ const RetailEngine = (() => {
     if(!items.length)warnings.push("Не найдено товарных строк NATIVE.");
     return {items,adjustments,warnings};
   }
+  // Receipt API uses locality, address, postalCode, and a stable store id.
+  // Keep the original name (often a district) for search, not as identity.
+  const storeText=v=>typeof v==="string"||typeof v==="number"?String(v).trim():"";
+  function storeFields(store,previous={}){
+    const st=object(store)?store:{};
+    const store_id=storeText(st.id)||storeText(previous.store_id);
+    const store_name=storeText(st.name)||storeText(previous.store_name)||"Lidl";
+    const store_city=storeText(st.locality)||storeText(previous.store_city);
+    const store_address=storeText(st.address)||storeText(previous.store_address);
+    const store_postal_code=storeText(st.postalCode)||storeText(previous.store_postal_code);
+    const place=store_city||(store_name!=="Lidl"?store_name:"");
+    const store_label=[place,store_address].filter(Boolean).join(" – ")||store_name;
+    return {store_id,store_name,store_city,store_address,store_postal_code,store_label};
+  }
+  // Previously imported records retain their raw receipt. Derive the new
+  // metadata on read without clearing or rewriting the local database.
+  function withStore(record){
+    return {...record,receipt:{...record.receipt,...storeFields(record.raw?.store,record.receipt)}};
+  }
+  function stores(receipts){
+    const byId=new Map();
+    for(const r of receipts)if(r.store_id){
+      const known=byId.get(r.store_id);
+      if(!known||(!known.store_address&&r.store_address))byId.set(r.store_id,r);
+    }
+    return [...byId.values()].map(r=>({id:r.store_id,label:r.store_label})).sort((a,b)=>a.label.localeCompare(b.label)||a.id.localeCompare(b.id));
+  }
   function parse(raw){
     if(!object(raw)||!raw.id||!["string","number"].includes(typeof raw.id)||!((Array.isArray(raw.itemsLine)&&raw.itemsLine.length)||typeof raw.htmlPrintedReceipt==="string"))throw Error("Нужен исходный подробный JSON чека.");
     const total=cents(raw.totalAmount);
@@ -125,12 +152,12 @@ const RetailEngine = (() => {
     const calculated=items.reduce((s,i)=>s+i.gross_cents,0)+adjustments.reduce((s,a)=>s+a.amount_cents,0),delta=calculated-total;
     if(delta)warnings.push("Сумма строк не совпала с итогом: разница "+euro(delta)+" EUR.");
     if(adjustments.some(a=>a.attribution==="unallocated"))warnings.push("Есть нераспределённые корректировки; цена товара не включает общую скидку.");
-    const receipt={receipt_id:String(raw.id),purchased_at:String(raw.date||""),store_name:String(raw.store?.name||"Lidl"),total_cents:total,calculated_cents:calculated,delta_cents:delta,points:raw.collectingModel?.points??null,status:!warnings.length&&items.length?"ok":"review",warnings:JSON.stringify(warnings)};
+    const receipt={receipt_id:String(raw.id),purchased_at:String(raw.date||""),...storeFields(raw.store),total_cents:total,calculated_cents:calculated,delta_cents:delta,points:raw.collectingModel?.points??null,status:!warnings.length&&items.length?"ok":"review",warnings:JSON.stringify(warnings)};
     return {receipt,items,adjustments,raw};
   }
   function filtered(records,start="",end=""){
     if(start&&end&&start>end)throw Error("Начальная дата позже конечной.");
-    return records.filter(({receipt:r})=>(!start||r.purchased_at.slice(0,10)>=start)&&(!end||r.purchased_at.slice(0,10)<=end));
+    return records.filter(({receipt:r})=>(!start||r.purchased_at.slice(0,10)>=start)&&(!end||r.purchased_at.slice(0,10)<=end)).map(withStore);
   }
   const key=i=>JSON.stringify([i.art_id,i.name,i.quantity_unit||"unknown"]);
   function dashboard(records,start,end){
@@ -152,9 +179,9 @@ const RetailEngine = (() => {
     return {stats,products:products.sort((a,b)=>b.spent_cents-a.spent_cents||a.name.localeCompare(b.name)),receipts:all.map(x=>x.receipt).reverse(),months:[...months.values()].sort((a,b)=>a.month.localeCompare(b.month))};
   }
   function history(records,art,name,unit,start,end){
-    return filtered(records,start,end).flatMap(({receipt:r,items})=>items.filter(i=>i.kind==="product"&&i.art_id===art&&i.name===name&&(i.quantity_unit||"unknown")===unit).map(i=>({...i,purchased_at:r.purchased_at,store_name:r.store_name,status:r.status}))).sort((a,b)=>a.purchased_at.localeCompare(b.purchased_at));
+    return filtered(records,start,end).flatMap(({receipt:r,items})=>items.filter(i=>i.kind==="product"&&i.art_id===art&&i.name===name&&(i.quantity_unit||"unknown")===unit).map(i=>({...i,purchased_at:r.purchased_at,store_id:r.store_id,store_name:r.store_name,store_label:r.store_label,status:r.status}))).sort((a,b)=>a.purchased_at.localeCompare(b.purchased_at));
   }
   function unpack(payload){const list=Array.isArray(payload)?payload:Array.isArray(payload?.receipts)?payload.receipts:[payload];if(!list.length||list.length>10000)throw Error("Нужно от 1 до 10000 чеков в файле.");return list;}
-  return {parse,dashboard,history,unpack,cents,quantity};
+  return {parse,dashboard,history,unpack,cents,quantity,withStore,stores};
 })();
 if(typeof module!=="undefined"&&module.exports)module.exports=RetailEngine;

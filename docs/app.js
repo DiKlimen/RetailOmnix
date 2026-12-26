@@ -42,7 +42,7 @@ async function api(path){
   // Local adapter for the original UI. This function never calls fetch.
   const [route,query=""]=path.split("?"),q=new URLSearchParams(query),all=await records();
   if(route==="/api/dashboard")return RetailEngine.dashboard(all,q.get("start"),q.get("end"));
-  if(route==="/api/receipt"){const r=all.find(x=>x.receipt.receipt_id===q.get("id"));if(!r)throw Error("Чек не найден.");return r;}
+  if(route==="/api/receipt"){const r=all.find(x=>x.receipt.receipt_id===q.get("id"));if(!r)throw Error("Чек не найден.");return RetailEngine.withStore(r);}
   if(route==="/api/history")return RetailEngine.history(all,q.get("art"),q.get("name"),q.get("unit"),q.get("start"),q.get("end"));
   throw Error("Неизвестный локальный запрос.");
 }
@@ -65,7 +65,7 @@ function table(host,headers,records,handler){
   if(handler){for(const tr of host.querySelectorAll("[data-action]")){const activate=()=>handler(Number(tr.dataset.action));tr.onclick=activate;tr.onkeydown=e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();activate();}};}}
 }
 const receiptHeaders=[["Дата"],["Магазин"],["Сумма",1],["Статус"]];
-function receiptRows(list){return list.map(r=>[esc(date(r.purchased_at)),esc(r.store_name||"Lidl"),esc(money(r.total_cents)),pill(r.status)]);}
+function receiptRows(list){return list.map(r=>[esc(date(r.purchased_at)),esc(r.store_label||r.store_name||"Lidl"),esc(money(r.total_cents)),pill(r.status)]);}
 function metric(label,value,sub){return '<div class="metric"><div class="label">'+esc(label)+'</div><div class="value">'+esc(value)+'</div><div class="sub">'+esc(sub)+'</div></div>';}
 function render(){
   const s=data.stats;
@@ -74,13 +74,19 @@ function render(){
   $("chart").innerHTML=data.months.length?data.months.slice(-18).map(m=>'<div class="chart-row"><span>'+esc(m.month)+'</span><progress max="'+max+'" value="'+Math.max(0,m.total_cents)+'"></progress><span class="num">'+esc(money(m.total_cents))+'</span></div>').join(""):blank("После импорта здесь появятся расходы.");
   $("quality").innerHTML='<div class="quality-number">'+(s.receipts?Math.round(s.reconciled/s.receipts*100)+"%":"—")+'</div><p class="muted">Чеков успешно сверено</p><div class="quality-line"><span>Проверено</span><b>'+num(s.reconciled)+'</b></div><div class="quality-line"><span>Требуют проверки</span><b>'+num(s.review)+'</b></div><div class="quality-line"><span>Сумма абсолютных расхождений</span><b>'+esc(money(s.absolute_delta_cents))+'</b></div><div class="quality-line"><span>Строк покупок</span><b>'+num(s.lines)+'</b></div>';
   const recent=data.receipts.slice(0,6);table($("recent"),receiptHeaders,receiptRows(recent),i=>showReceipt(recent[i]));
-  renderReceipts();renderProducts();
+  renderStoreFilter();renderReceipts();renderProducts();
 }
 function paginate(host,count,index,update){const pages=Math.max(1,Math.ceil(count/pageSize));host.innerHTML='<span>'+num(count)+' записей · '+(index+1)+' / '+pages+'</span><button class="secondary" '+(index===0?'disabled':'')+'>←</button><button class="secondary" '+(index+1>=pages?'disabled':'')+'>→</button>';const buttons=host.querySelectorAll("button");buttons[0].onclick=()=>update(index-1);buttons[1].onclick=()=>update(index+1);}
+function renderStoreFilter(){
+  const select=$("receipt-store"),selected=select.value;
+  select.replaceChildren(new Option("Все магазины",""));
+  for(const st of RetailEngine.stores(data.receipts))select.add(new Option(st.label+" · "+st.id,st.id));
+  if([...select.options].some(o=>o.value===selected))select.value=selected;
+}
 function renderReceipts(){
   if(!data)return;
-  const q=$("receipt-search").value.toLocaleLowerCase(),status=$("receipt-status").value;
-  const list=data.receipts.filter(r=>(!status||r.status===status)&&(!q||((r.store_name||"")+" "+r.purchased_at+" "+money(r.total_cents)).toLocaleLowerCase().includes(q)));
+  const q=$("receipt-search").value.toLocaleLowerCase(),status=$("receipt-status").value,store=$("receipt-store").value;
+  const list=data.receipts.filter(r=>(!status||r.status===status)&&(!store||r.store_id===store)&&(!q||[r.store_label,r.store_name,r.store_city,r.store_address,r.store_postal_code,r.store_id,r.purchased_at,money(r.total_cents)].join(" ").toLocaleLowerCase().includes(q)));
   rp=Math.max(0,Math.min(rp,Math.ceil(list.length/pageSize)-1));const current=list.slice(rp*pageSize,(rp+1)*pageSize);
   table($("receipt-table"),receiptHeaders,receiptRows(current),i=>showReceipt(current[i]));paginate($("receipt-pagination"),list.length,rp,n=>{rp=n;renderReceipts();});
 }
@@ -92,7 +98,7 @@ function renderProducts(){
   pp=Math.max(0,Math.min(pp,Math.ceil(list.length/pageSize)-1));const current=list.slice(pp*pageSize,(pp+1)*pageSize);
   table($("product-table"),[["Название"],["Артикул"],["Количество",1],["Чеков",1],["Последняя цена",1],["Мин. цена",1],["Потрачено",1]],current.map(p=>[esc(p.name),esc(p.art_id),esc(p.quantity+" "+unit(p.unit)),num(p.receipts),esc(money(p.last_cents)),esc(money(p.min_cents)),esc(money(p.spent_cents))]),i=>showProduct(current[i]));paginate($("product-pagination"),list.length,pp,n=>{pp=n;renderProducts();});
 }
-$("receipt-search").oninput=$("receipt-status").onchange=()=>{rp=0;renderReceipts();};
+$("receipt-search").oninput=$("receipt-status").onchange=$("receipt-store").onchange=()=>{rp=0;renderReceipts();};
 $("product-search").oninput=$("product-sort").onchange=()=>{pp=0;renderProducts();};
 function openDetail(title){$("detail-title").textContent=title;$("detail-body").textContent="Загрузка…";if(!$("detail").open)$("detail").showModal();}
 $("close-detail").onclick=()=>$("detail").close();
@@ -101,7 +107,7 @@ async function showReceipt(r){
   openDetail("Чек · "+date(r.purchased_at));
   try{
     const d=await api("/api/receipt?"+new URLSearchParams({id:r.receipt_id})),t=d.receipt;
-    $("detail-body").innerHTML='<p class="muted">'+esc(t.store_name||"Lidl")+' · '+esc(date(t.purchased_at))+'</p>'+summary([["Итого",money(t.total_cents)],["Сумма строк",money(t.calculated_cents)],["Расхождение",money(t.delta_cents)]])+'<div id="detail-items" class="table-wrap"></div><h3 class="detail-sub">Скидки и корректировки</h3><div id="detail-adjust" class="table-wrap"></div>';
+    $("detail-body").innerHTML='<p class="muted">'+esc(t.store_label||t.store_name||"Lidl")+(t.store_id?' · '+esc(t.store_id):'')+' · '+esc(date(t.purchased_at))+'</p>'+summary([["Итого",money(t.total_cents)],["Сумма строк",money(t.calculated_cents)],["Расхождение",money(t.delta_cents)]])+'<div id="detail-items" class="table-wrap"></div><h3 class="detail-sub">Скидки и корректировки</h3><div id="detail-adjust" class="table-wrap"></div>';
     table($("detail-items"),[["Товар"],["Количество",1],["Цена до",1],["Скидка",1],["Итого",1]],d.items.map(i=>[esc(i.name),esc(i.quantity+" "+unit(i.quantity_unit)),esc(money(i.unit_cents)),esc(money(i.discount_cents)),esc(money(i.net_cents))]));
     table($("detail-adjust"),[["Описание"],["Сумма",1],["Тип"]],d.adjustments.map(a=>[esc(a.description),esc(money(a.amount_cents)),esc(a.kind==="deposit_return"?"Возврат Pfand":a.kind==="discount"?"Скидка":"Корректировка")]));
     const warnings=JSON.parse(t.warnings||"[]");if(warnings.length){const div=document.createElement("div");div.className="warning-list";div.textContent=warnings.join(" · ");$("detail-body").append(div);}
@@ -119,7 +125,7 @@ async function showProduct(p){
   try{
     const h=await api("/api/history?"+new URLSearchParams({art:p.art_id,name:p.name,unit:p.unit,start:$("start").value,end:$("end").value}));
     $("detail-body").innerHTML='<p class="muted">Артикул '+esc(p.art_id)+' · '+esc(unit(p.unit))+'</p>'+summary([["Последняя цена",money(p.last_cents)],["Минимум",money(p.min_cents)],["Максимум",money(p.max_cents)],["Потрачено",money(p.spent_cents)]])+historyChart(h)+'<h3 class="detail-sub">История покупок</h3><div id="detail-history" class="table-wrap"></div>';
-    table($("detail-history"),[["Дата"],["Магазин"],["Количество",1],["Цена до",1],["Цена после",1],["Статус"]],h.map(i=>[esc(date(i.purchased_at)),esc(i.store_name||"Lidl"),esc(i.quantity),esc(money(i.unit_cents)),esc(money(i.net_unit_cents)),pill(i.status)]));
+    table($("detail-history"),[["Дата"],["Магазин"],["Количество",1],["Цена до",1],["Цена после",1],["Статус"]],h.map(i=>[esc(date(i.purchased_at)),esc(i.store_label||i.store_name||"Lidl"),esc(i.quantity),esc(money(i.unit_cents)),esc(money(i.net_unit_cents)),pill(i.status)]));
   }catch(e){$("detail-body").textContent=e.message;}
 }
 $("files").onchange=()=>{$("folder").value="";};
@@ -151,7 +157,7 @@ $("export").onclick=async()=>{
   try{
     const {receipts:rs}=RetailEngine.dashboard(await records(),$("start").value,$("end").value);
     const cell=v=>{let s=String(v??"");if(/^[\s]*[=+@\-]/.test(s)&&!/^[-+]?\d+(?:[.,]\d+)?$/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"';};
-    const lines=[["date","store","total_eur","status","difference_eur"],...rs.map(r=>[r.purchased_at,r.store_name,(r.total_cents/100).toFixed(2),r.status,(r.delta_cents/100).toFixed(2)])];
+    const lines=[["date","store","total_eur","status","difference_eur","store_id","store_name","store_city","store_address","store_postal_code"],...rs.map(r=>[r.purchased_at,r.store_label,(r.total_cents/100).toFixed(2),r.status,(r.delta_cents/100).toFixed(2),r.store_id,r.store_name,r.store_city,r.store_address,r.store_postal_code])];
     download("receipts.csv","\ufeff"+lines.map(r=>r.map(cell).join(";")).join("\r\n"),"text/csv;charset=utf-8");
   }catch(e){toast(e.message,true);}
 };
