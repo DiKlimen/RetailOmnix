@@ -1,0 +1,12 @@
+.env
+.env.*
+data/
+Lidl_Data/
+raw/
+*.sqlite*
+*.db
+*.csv
+*.json
+__pycache__/
+.venv/
+.pytest_cache/
