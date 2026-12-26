@@ -1,0 +1,14 @@
+{
+  "name": "retailomnix",
+  "main": "worker/index.mjs",
+  "compatibility_date": "2026-12-26",
+  "workers_dev": true,
+  "preview_urls": false,
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "retailomnix-db",
+      "database_id": "1ae8e610-5a83-4e98-a0f2-10d2a7694868"
+    }
+  ]
+}
