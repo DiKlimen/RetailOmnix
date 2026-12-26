@@ -114,11 +114,15 @@ async function showReceipt(r){
   }catch(e){$("detail-body").textContent=e.message;}
 }
 function historyChart(history){
-  const prices=history.filter(h=>h.status==="ok"&&h.net_unit_cents!=null);
-  if(!prices.length)return "";
-  const min=Math.min(...prices.map(h=>h.net_unit_cents)),max=Math.max(...prices.map(h=>h.net_unit_cents));
-  const span=Math.max(1,max-min),points=prices.map((h,i)=>[54+(prices.length===1?260:i/(prices.length-1)*520),20+(max-h.net_unit_cents)/span*85]);
-  return '<svg class="history-chart" viewBox="0 0 640 145" role="img" aria-label="История фактических цен"><text class="chart-label" x="0" y="23">'+esc(money(max))+'</text><text class="chart-label" x="0" y="108">'+esc(money(min))+'</text><polyline class="chart-line" points="'+points.map(p=>p.join(",")).join(" ")+'"/>'+points.map(p=>'<circle class="chart-point" cx="'+p[0]+'" cy="'+p[1]+'" r="4"/>').join("")+'<text class="chart-label" x="54" y="135">'+esc(date(prices[0].purchased_at).slice(0,10))+'</text><text class="chart-label" x="574" y="135" text-anchor="end">'+esc(date(prices.at(-1).purchased_at).slice(0,10))+'</text></svg>';
+  const layout=RetailEngine.priceHistoryLayout(history,$("detail-body").clientWidth);
+  if(!layout)return "";
+  const {width,height,min,max,points}=layout;
+  const priceLabels=max===min
+    ? '<text class="chart-label" x="0" y="67">'+esc(money(max))+'</text>'
+    : '<text class="chart-label" x="0" y="24">'+esc(money(max))+'</text><text class="chart-label" x="0" y="109">'+esc(money(min))+'</text>';
+  const axis=points.map(p=>'<line class="chart-tick" x1="'+p.x+'" x2="'+p.x+'" y1="119" y2="124"/><text class="chart-date" x="'+p.x+'" y="140" text-anchor="middle">'+esc(p.label)+'</text>').join("");
+  const markers=points.map(p=>'<circle class="chart-point" cx="'+p.x+'" cy="'+p.y+'" r="4"><title>'+esc(date(p.date)+' · '+money(p.price))+'</title></circle>').join("");
+  return '<div class="history-scroll" role="region" aria-label="График истории цен, при необходимости прокрутите горизонтально" tabindex="0"><svg class="history-chart" width="'+width+'" height="'+height+'" viewBox="0 0 '+width+' '+height+'" role="img" aria-label="История фактических цен по датам покупок">'+priceLabels+'<line class="chart-axis" x1="'+points[0].x+'" x2="'+points.at(-1).x+'" y1="119" y2="119"/><polyline class="chart-line" points="'+points.map(p=>p.x+","+p.y).join(" ")+'"/>'+markers+axis+'</svg></div>';
 }
 async function showProduct(p){
   openDetail(p.name);

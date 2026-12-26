@@ -58,3 +58,22 @@ test('missing store id is not replaced by ambiguous name',()=>{
  assert.equal(r.receipt.store_id,'');
  assert.deepEqual(E.stores([r.receipt]),[]);
 });
+
+test('chart keeps all purchase dates readable and aligned with points',()=>{
+ const history=Array.from({length:12},(_,i)=>({status:'ok',net_unit_cents:i===2?125:139,purchased_at:'2026-10-'+String(i+1).padStart(2,'0')+'T12:00:00'}));
+ const desktop=E.priceHistoryLayout(history,810),mobile=E.priceHistoryLayout(history,300);
+ assert.equal(desktop.width,810);
+ assert.equal(desktop.points.length,12);
+ assert.deepEqual(desktop.points.map(p=>p.label),history.map((_,i)=>String(i+1).padStart(2,'0')+'.10'));
+ assert.ok(mobile.width>300);
+ for(let i=1;i<mobile.points.length;i++)assert.ok(mobile.points[i].x-mobile.points[i-1].x>=47.99);
+ assert.equal(desktop.points[2].y,105);
+ assert.equal(desktop.points[3].y,20);
+});
+test('chart labels year changes and excludes unreconciled receipts',()=>{
+ const r=E.priceHistoryLayout([{status:'ok',net_unit_cents:139,purchased_at:'2026-12-30T19:00:00'},{status:'review',net_unit_cents:100,purchased_at:'2027-01-01'},{status:'ok',net_unit_cents:139,purchased_at:'2027-01-02T10:00:00'}],300);
+ assert.deepEqual(r.points.map(p=>p.label),['30.12.26','02.01.27']);
+ assert.equal(r.min,r.max);
+ assert.equal(r.points[0].y,r.points[1].y);
+ assert.equal(E.priceHistoryLayout([{status:'review',net_unit_cents:139}],300),null);
+});

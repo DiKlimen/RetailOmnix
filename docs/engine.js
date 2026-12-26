@@ -181,7 +181,28 @@ const RetailEngine = (() => {
   function history(records,art,name,unit,start,end){
     return filtered(records,start,end).flatMap(({receipt:r,items})=>items.filter(i=>i.kind==="product"&&i.art_id===art&&i.name===name&&(i.quantity_unit||"unknown")===unit).map(i=>({...i,purchased_at:r.purchased_at,store_id:r.store_id,store_name:r.store_name,store_label:r.store_label,status:r.status}))).sort((a,b)=>a.purchased_at.localeCompare(b.purchased_at));
   }
+  // The horizontal axis represents consecutive purchases, not elapsed days.
+  // Allocate enough real pixels for every date even when the chart scrolls.
+  function priceHistoryLayout(history,availableWidth=640){
+    const prices=history.filter(h=>h.status==="ok"&&Number.isFinite(h.net_unit_cents));
+    if(!prices.length)return null;
+    const parts=prices.map(h=>/^(\d{4})-(\d{2})-(\d{2})/.exec(String(h.purchased_at||"")));
+    const multiYear=new Set(parts.filter(Boolean).map(m=>m[1])).size>1;
+    const labels=parts.map(m=>m?m[3]+"."+m[2]+(multiYear?"."+m[1].slice(-2):""):"—");
+    const left=68,right=multiYear?35:27,spacing=multiYear?65:48;
+    const viewport=Number.isFinite(availableWidth)&&availableWidth>0?Math.floor(availableWidth):640;
+    const width=Math.max(280,viewport,left+right+(prices.length-1)*spacing);
+    const min=prices.reduce((m,h)=>Math.min(m,h.net_unit_cents),Infinity);
+    const max=prices.reduce((m,h)=>Math.max(m,h.net_unit_cents),-Infinity);
+    const span=width-left-right;
+    const points=prices.map((h,i)=>({
+      x:left+(prices.length===1?span/2:span*i/(prices.length-1)),
+      y:max===min?63:20+(max-h.net_unit_cents)/(max-min)*85,
+      label:labels[i],date:String(h.purchased_at||""),price:h.net_unit_cents
+    }));
+    return {width,height:151,min,max,points};
+  }
   function unpack(payload){const list=Array.isArray(payload)?payload:Array.isArray(payload?.receipts)?payload.receipts:[payload];if(!list.length||list.length>10000)throw Error("Нужно от 1 до 10000 чеков в файле.");return list;}
-  return {parse,dashboard,history,unpack,cents,quantity,withStore,stores};
+  return {parse,dashboard,history,unpack,cents,quantity,withStore,stores,priceHistoryLayout};
 })();
 if(typeof module!=="undefined"&&module.exports)module.exports=RetailEngine;
