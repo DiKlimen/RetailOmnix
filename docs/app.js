@@ -58,7 +58,7 @@ function download(name,text,media){
   const u=URL.createObjectURL(new Blob([text],{type:media}));
   const a=document.createElement("a");a.href=u;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),1000);
 }
-function setPage(p){page=p;const names={overview:"Обзор",receipts:"Чеки",products:"Товары и цены",offers:"Акции Lidl",sync:"Импорт и копии"};$("page-title").textContent=names[p];for(const el of document.querySelectorAll(".page"))el.hidden=el.id!==p;for(const el of document.querySelectorAll("[data-page]"))el.classList.toggle("active",el.dataset.page===p);$("filters").hidden=p==="sync"||p==="offers";$("sync-top").hidden=p==="sync"||p==="offers";if(data)render();if(p==="offers")window.dispatchEvent(new Event("retailomnix:offers-open"));}
+function setPage(p){page=p;const names={overview:"Обзор",receipts:"Чеки",products:"Товары и цены",offers:"Акции Lidl",catalogs:"Каталоги магазинов",sync:"Импорт и копии"};$("page-title").textContent=names[p];for(const el of document.querySelectorAll(".page"))el.hidden=el.id!==p;for(const el of document.querySelectorAll("[data-page]"))el.classList.toggle("active",el.dataset.page===p);$("filters").hidden=p==="sync"||p==="offers"||p==="catalogs";$("sync-top").hidden=p==="sync"||p==="offers"||p==="catalogs";if(data)render();if(p==="offers")window.dispatchEvent(new Event("retailomnix:offers-open"));if(p==="catalogs")window.dispatchEvent(new Event("retailomnix:catalogs-open"));}
 for(const el of document.querySelectorAll("[data-page],[data-go]"))el.onclick=()=>setPage(el.dataset.page||el.dataset.go);
 $("sync-top").onclick=()=>setPage("sync");
 function range(){return new URLSearchParams({start:$("start").value,end:$("end").value});}

@@ -12,7 +12,7 @@
     }
   ],
   "triggers": {
-    "crons": ["0 */6 * * *", "15 5 * * *"]
+    "crons": ["0 */6 * * *", "15 5 * * *", "35 */6 * * *"]
   },
   "build": {
     "command": "node worker/build-assets.mjs"
