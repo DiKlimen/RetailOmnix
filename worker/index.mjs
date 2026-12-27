@@ -1,5 +1,6 @@
 import assets from "./generated-assets.mjs";
-import { SCHEMA, validId, getReceiptId, boundedText, storeReceipt } from "./storage.mjs";
+import { receiptSetup, validId, getReceiptId, boundedText, storeReceipt } from "./storage.mjs";
+import { PRIMARY_ACCOUNT, validAccount, findAccount, listAccounts } from "./accounts.mjs";
 import { handleLidl, LIDL_AUTO_CRON } from "./lidl-sync.mjs";
 import { handleOffers, OFFERS_CRON } from "./offers.mjs";
 import { handleCatalogs, CATALOG_CRON } from "./catalogs.mjs";
@@ -32,12 +33,17 @@ async function receipts(request, env, url) {
     if (after && !validId(after)) return json({ error:"invalid_cursor" }, 400);
     try {
       // The initial schema creation and read are one transaction. No destructive migration.
-      const [, page] = await env.DB.batch([
-        env.DB.prepare(SCHEMA),
-        env.DB.prepare("SELECT receipt_id, raw_json FROM receipts_v1 WHERE retailer = ? AND receipt_id > ? ORDER BY receipt_id LIMIT ?").bind("lidl", after, PAGE_SIZE + 1)
+      const results = await env.DB.batch([
+        ...receiptSetup(env.DB),
+        env.DB.prepare(`SELECT r.receipt_id,r.raw_json,COALESCE(o.account_id,'main') AS account_id,
+          COALESCE(a.label,'Основной') AS account_label FROM receipts_v1 r
+          LEFT JOIN receipt_owner_v1 o ON o.retailer=r.retailer AND o.receipt_id=r.receipt_id
+          LEFT JOIN lidl_accounts_v1 a ON a.id=COALESCE(o.account_id,'main')
+          WHERE r.retailer=? AND r.receipt_id>? ORDER BY r.receipt_id LIMIT ?`).bind("lidl",after,PAGE_SIZE+1)
       ]);
+      const page=results.at(-1);
       const rows = page.results || [], shown = rows.slice(0, PAGE_SIZE);
-      return json({ receipts:shown.map(r=>r.raw_json), next:rows.length > PAGE_SIZE ? shown.at(-1).receipt_id : null });
+      return json({ receipts:shown.map(r=>r.raw_json), owners:shown.map(r=>({id:r.account_id,label:r.account_label})), next:rows.length > PAGE_SIZE ? shown.at(-1).receipt_id : null });
     } catch { return json({ error:"database_unavailable" }, 503); }
   }
   if (request.method !== "POST") return methodNotAllowed("GET, POST");
@@ -45,6 +51,8 @@ async function receipts(request, env, url) {
   if (request.headers.get("origin") !== url.origin) return json({ error:"invalid_origin" }, 403);
   if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get("content-type") || ""))
     return json({ error:"invalid_receipt" }, 415);
+  const account=url.searchParams.get("account")??PRIMARY_ACCOUNT;
+  if(!validAccount(account))return json({error:"lidl_account_invalid"},400);
   let rawText, id;
   try {
     rawText = await boundedText(request);
@@ -55,7 +63,9 @@ async function receipts(request, env, url) {
   }
   if (!id) return json({ error:"invalid_receipt" }, 400);
   try {
-    await storeReceipt(env.DB, id, rawText);
+    await listAccounts(env.DB);
+    if(!(await findAccount(env.DB,account)))return json({error:"lidl_account_invalid"},400);
+    if(!await storeReceipt(env.DB,id,rawText,account))return json({error:"receipt_owner_conflict"},409);
     return json({ status:"saved" });
   } catch { return json({ error:"database_unavailable" }, 503); }
 }

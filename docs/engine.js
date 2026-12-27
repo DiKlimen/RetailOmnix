@@ -179,7 +179,7 @@ const RetailEngine = (() => {
     return {stats,products:products.sort((a,b)=>b.spent_cents-a.spent_cents||a.name.localeCompare(b.name)),receipts:all.map(x=>x.receipt).reverse(),months:[...months.values()].sort((a,b)=>a.month.localeCompare(b.month))};
   }
   function history(records,art,name,unit,start,end){
-    return filtered(records,start,end).flatMap(({receipt:r,items})=>items.filter(i=>i.kind==="product"&&i.art_id===art&&i.name===name&&(i.quantity_unit||"unknown")===unit).map(i=>({...i,purchased_at:r.purchased_at,store_id:r.store_id,store_name:r.store_name,store_label:r.store_label,status:r.status}))).sort((a,b)=>a.purchased_at.localeCompare(b.purchased_at));
+    return filtered(records,start,end).flatMap(({receipt:r,items})=>items.filter(i=>i.kind==="product"&&i.art_id===art&&i.name===name&&(i.quantity_unit||"unknown")===unit).map(i=>({...i,purchased_at:r.purchased_at,store_id:r.store_id,store_name:r.store_name,store_label:r.store_label,account_id:r.account_id,account_label:r.account_label,status:r.status}))).sort((a,b)=>a.purchased_at.localeCompare(b.purchased_at));
   }
   // The horizontal axis represents consecutive purchases, not elapsed days.
   // Allocate enough real pixels for every date even when the chart scrolls.

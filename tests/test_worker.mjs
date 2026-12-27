@@ -51,12 +51,13 @@ test("cloud UI uses shared assets, same-origin API and no destructive controls",
   assert.match(res.headers.get("content-security-policy"),/connect-src 'self'/);
   assert.equal(res.headers.get("cache-control"),"no-store");
   const html = await res.text();
-  assert.match(html,/Облачная база · v0\.5\.2/);
+  assert.match(html,/Облачная база · v0\.6\.0/);
   assert.match(html,/cloud\.js\?v=/);
   assert.match(html,/lidl-ui\.js\?v=/);
   assert.match(html,/Подключение Lidl Plus/);
   assert.match(html,/Автоматическая загрузка/);
   assert.match(html,/id="lidl-auto"/);
+  for(const id of ["lidl-account","lidl-add","lidl-rename","lidl-sync-all","budget-account","import-account","account-breakdown-table"])assert.match(html,new RegExp('id="'+id+'"'));
   assert.match(html,/Акции Lidl/);
   assert.match(html,/offers-ui\.js\?v=/);
   assert.match(html,/<dialog id="kd-preview"/);
@@ -86,7 +87,7 @@ test("health and receipt failures do not expose internal errors", async () => {
 });
 test("first list initializes an empty DB and saves original raw JSON without duplicates", async () => {
   const env=fixtureDB();
-  assert.deepEqual(await (await call("/api/receipts",env)).json(),{receipts:[],next:null});
+  assert.deepEqual(await (await call("/api/receipts",env)).json(),{receipts:[],owners:[],next:null});
   const sample=fixture();
   assert.equal((await save(env,sample)).status,200);
   assert.equal((await save(env,sample)).status,200);
@@ -117,6 +118,26 @@ test("mutations require same-origin JSON and reject malformed or oversized input
   assert.equal((await save(env,fixture("a\u0000"))).status,400);
   assert.equal((await save(env,{id:"x",totalAmount:1,htmlPrintedReceipt:"x".repeat(1024*1024)})).status,413);
   assert.equal((await call("/api/receipts",env,"DELETE")).status,405);
-  assert.deepEqual(await (await call("/api/receipts",env)).json(),{receipts:[],next:null});
+  assert.deepEqual(await (await call("/api/receipts",env)).json(),{receipts:[],owners:[],next:null});
   env.sql.close();
+});
+
+test("legacy receipt is attributed to main and another account cannot overwrite it",async()=>{
+  const env=fixtureDB();
+  // Simulate a database from before household account support.
+  env.sql.exec("CREATE TABLE receipts_v1(retailer TEXT, receipt_id TEXT,raw_json TEXT,updated_at TEXT DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(retailer,receipt_id))");
+  env.sql.prepare("INSERT INTO receipts_v1(retailer,receipt_id,raw_json) VALUES('lidl',?,?)").run("old",JSON.stringify(fixture("old")));
+  let page=await (await call("/api/receipts",env)).json();
+  assert.deepEqual(page.owners,[{id:"main",label:"Основной"}]);
+  const second="12345678-1234-1234-1234-123456789abc";
+  env.sql.prepare("UPDATE lidl_accounts_v1 SET label=? WHERE id='main'").run("First");
+  env.sql.prepare("INSERT INTO lidl_accounts_v1 VALUES(?,?,?)").run(second,"Second",1);
+  const saveAs=(raw,account)=>call("/api/receipts?"+new URLSearchParams({account}),env,"POST",{access:{}},{headers:{origin:ORIGIN,"content-type":"application/json"},body:JSON.stringify(raw)});
+  assert.equal((await saveAs(fixture("old",99),second)).status,409);
+  assert.equal((await saveAs(fixture("new",5),second)).status,200);
+  assert.equal((await saveAs(fixture("new",77),"main")).status,409);
+  assert.equal((await saveAs(fixture("new",6),second)).status,200);
+  page=await (await call("/api/receipts",env)).json();
+  assert.deepEqual(page.owners,[{id:second,label:"Second"},{id:"main",label:"First"}]);
+  assert.deepEqual(page.receipts.map(x=>JSON.parse(x).totalAmount),[6,2.49]);env.sql.close();
 });

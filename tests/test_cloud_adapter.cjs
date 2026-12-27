@@ -47,3 +47,21 @@ test("login failures do not masquerade as an empty database or successful write"
   await assert.rejects(cloud.records(),/Сеанс доступа истёк/);
   await assert.rejects(cloud.putRecords([E.parse(raw("X"))]),/Сеанс доступа истёк/);
 });
+
+test("owner metadata stays separate from original raw JSON, and both accounts contribute to analytics",async()=>{
+  const r1=raw("A",2.49),r2=raw("B",3.50),owner2="12345678-1234-1234-1234-123456789abc";
+  let written;
+  const cloud=adapter(async(url,opts)=>{
+    if(opts.method==="POST"){written={url,body:JSON.parse(opts.body)};return json({status:"saved"});}
+    return json({receipts:[JSON.stringify(r1),JSON.stringify(r2)],owners:[{id:"main",label:"First"},{id:owner2,label:"Second"}],next:null});
+  });
+  const records=await cloud.records();
+  assert.equal(records[0].receipt.account_label,"First");assert.equal(records[1].receipt.account_id,owner2);
+  assert.equal(records[1].raw.account_id,undefined);
+  assert.equal(E.dashboard(records).stats.total_cents,599);
+  assert.equal(E.dashboard(records.filter(r=>r.receipt.account_id===owner2)).stats.total_cents,350);
+  assert.equal(E.history(records,"01","Test item","piece","", "")[1].account_label,"Second");
+  await cloud.putRecords([records[1]]);
+  assert.equal(written.url,"/api/receipts?account="+owner2);
+  assert.deepEqual(written.body,r2);
+});

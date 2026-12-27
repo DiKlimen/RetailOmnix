@@ -36,14 +36,15 @@ function harness(fetcher){
   }
   return{env,calls,call,scheduled:()=>handler.scheduled(env),advance:ms=>{now+=ms;},close:()=>env.sql.close()};
 }
-async function connect(h){
-  const start=await h.call("start",{});
+async function connect(h,account="main"){
+  const suffix=account==="main"?"":"?account="+account;
+  const start=await h.call("start"+suffix,{});
   assert.equal(start.status,200);
   const u=new URL(start.data.url);
   assert.equal(u.origin,"https://accounts.lidl.com");assert.equal(u.pathname,"/connect/authorize");
   assert.equal(u.searchParams.get("code_challenge_method"),"S256");
   const callback="com.lidlplus.app://callback?"+new URLSearchParams({code:"test-auth-code",state:u.searchParams.get("state")});
-  const result=await h.call("finish",{callback});assert.equal(result.status,200);
+  const result=await h.call("finish"+suffix,{callback});assert.equal(result.status,200);
   return{result,callback,url:u};
 }
 test("setup requires a private key, and cross-origin mutations are rejected",async()=>{
@@ -72,7 +73,7 @@ test("PKCE and one-time state are enforced; tokens and verifier are encrypted",a
   assert.equal((await h.call("finish",{callback:"https://example.invalid/?code=x&state=y"})).data.error,"lidl_callback_invalid");
   assert.equal((await h.call("finish",{callback:"com.lidlplus.app://callback?code=x&state=wrong"})).data.error,"lidl_state_invalid");
   assert.equal(h.calls.length,0);
-  const pending=h.env.sql.prepare("SELECT * FROM lidl_pending_v1").get();
+  const pending=h.env.sql.prepare("SELECT * FROM lidl_pending_v2").get();
   assert.ok(pending.sealed_verifier.startsWith("v1."));
   assert.notEqual(pending.state_hash,loginUrl.searchParams.get("state"));
   const callback="com.lidlplus.app://callback?"+new URLSearchParams({code:"test-auth-code",state:loginUrl.searchParams.get("state")});
@@ -81,11 +82,11 @@ test("PKCE and one-time state are enforced; tokens and verifier are encrypted",a
   assert.ok(!JSON.stringify(finished.data).includes(ACCESS));
   assert.equal((await h.call("finish",{callback})).data.error,"lidl_state_invalid");
   assert.equal(h.calls.length,1);
-  const stored=h.env.sql.prepare("SELECT * FROM lidl_connection_v1").get();
+  const stored=h.env.sql.prepare("SELECT * FROM lidl_connection_v2").get();
   assert.ok(stored.sealed_tokens.startsWith("v1."));
   assert.ok(!JSON.stringify(stored).includes(ACCESS));
   assert.ok(!JSON.stringify(stored).includes(REFRESH));
-  assert.equal(h.env.sql.prepare("SELECT COUNT(*) AS n FROM lidl_pending_v1").get().n,0);
+  assert.equal(h.env.sql.prepare("SELECT COUNT(*) AS n FROM lidl_pending_v2").get().n,0);
   const status=await h.call("status");
   assert.equal(status.data.connected,true); assert.equal(status.data.can_refresh,true);
   assert.ok(!JSON.stringify(status.data).includes(ACCESS));
@@ -261,4 +262,104 @@ test("scheduled event skips if no key or another sync owns the lease",async()=>{
   assert.equal((await h.call("status")).data.auto_enabled,true);
   delete h.env.LIDL_TOKEN_KEY;assert.equal((await h.scheduled()).reason,"lidl_key_required");
   assert.equal(h.calls.length,count);h.close();
+});
+
+test("legacy encrypted connection, pending state, automation and receipts migrate once without login",async()=>{
+  const h=harness((url,opts)=>{
+    if(url.endsWith("/connect/token"))return reply({access_token:ACCESS,refresh_token:REFRESH,expires_in:3600});
+    assert.equal(opts.headers.Authorization,"Bearer "+ACCESS);
+    return reply([]);
+  });
+  await connect(h);await h.call("sync",{});await h.call("auto",{enabled:true});
+  const pending=await h.call("start",{});
+  const db=h.env.sql;
+  // Recreate the actual v1 rows with ciphertext generated using the old AAD.
+  db.exec(`INSERT INTO lidl_connection_v1 SELECT 1,sealed_tokens,expires_at,can_refresh,needs_reauth,cooldown_until,last_sync_at,last_result FROM lidl_connection_v2;
+    INSERT INTO lidl_pending_v1 SELECT 1,state_hash,sealed_verifier,expires_at FROM lidl_pending_v2;
+    INSERT INTO lidl_auto_v1 SELECT 1,enabled,paused_reason FROM lidl_auto_v2;
+    DELETE FROM lidl_connection_v2;DELETE FROM lidl_pending_v2;DELETE FROM lidl_auto_v2;DELETE FROM lidl_migration_v2;`);
+  const count=h.calls.length;
+  const state=(await h.call("status")).data;
+  assert.equal(state.connected,true);assert.equal(state.auto_enabled,true);
+  assert.equal(h.calls.length,count);
+  assert.equal((await h.call("sync",{})).status,200);
+  const callback="com.lidlplus.app://callback?"+new URLSearchParams({code:"new",state:new URL(pending.data.url).searchParams.get("state")});
+  assert.equal((await h.call("finish",{callback})).status,200);
+  await h.call("disconnect",{});
+  assert.equal((await h.call("status")).data.connected,false);
+  assert.equal((await h.call("status")).data.auto_enabled,false);
+  h.close();
+});
+
+test("separate login state, tokens, automatic settings and receipts for two named accounts",async()=>{
+  let login=0, fail=false;
+  const h=harness((url,opts)=>{
+    if(url.endsWith("/connect/token")){login++;return reply({access_token:"access"+login,refresh_token:"refresh"+login,expires_in:3600});}
+    const who=opts.headers.Authorization;
+    assert.ok(["Bearer access1","Bearer access2"].includes(who));
+    if(fail&&who==="Bearer access1")return reply({},401);
+    const id=who==="Bearer access1"?"first":"second";
+    if(url.includes("/v2/"))return reply([{id}]);
+    return reply(receipt(id));
+  });
+  const primary=await connect(h);
+  const added=await h.call("add",{label:"Second"});
+  assert.equal(added.status,200);
+  const a=added.data.id,q="?account="+a;
+  assert.equal((await h.call("rename",{label:"First"})).status,200);
+  assert.equal((await h.call("accounts")).data.accounts.length,2);
+  assert.equal((await h.call("add",{label:"second"})).data.error,"lidl_account_name_duplicate");
+  assert.equal((await h.call("status"+q)).data.connected,false);
+  const p1=await h.call("start",{}),p2=await h.call("start"+q,{});
+  const callback=p=>"com.lidlplus.app://callback?"+new URLSearchParams({code:"x",state:new URL(p.data.url).searchParams.get("state")});
+  assert.equal((await h.call("finish"+q,{callback:callback(p1)})).data.error,"lidl_state_invalid");
+  assert.equal((await h.call("finish"+q,{callback:callback(p2)})).status,200);
+  assert.equal((await h.call("status")).data.connected,true);
+  assert.equal((await h.call("sync",{})).data.loaded,1);
+  assert.equal((await h.call("sync"+q,{})).data.loaded,1);
+  assert.equal((await h.call("auto",{enabled:true})).status,200);
+  assert.equal((await h.call("auto"+q,{enabled:true})).status,200);
+  const owners=h.env.sql.prepare("SELECT receipt_id,account_id FROM receipt_owner_v1 ORDER BY receipt_id").all().map(r=>[r.receipt_id,r.account_id]);
+  assert.deepEqual(owners,[["first","main"],["second",a]]);
+  const r=await h.scheduled();assert.equal(r.accounts,2);
+  fail=true;
+  const interrupted=await h.scheduled();
+  assert.equal(interrupted.accounts,2);assert.equal(interrupted.status,"error");
+  assert.equal((await h.call("status")).data.connected,false);
+  assert.equal((await h.call("status"+q)).data.connected,true);
+  assert.equal((await h.call("status"+q)).data.auto_enabled,true);
+  await h.call("disconnect"+q,{});
+  assert.equal((await h.call("status"+q)).data.connected,false);
+  assert.equal(h.env.sql.prepare("SELECT COUNT(*) AS n FROM receipts_v1").get().n,2);
+  h.close();
+});
+
+test("429 cooldown is shared across accounts, not bypassed by switching",async()=>{
+  const h=harness(url=>url.endsWith("/connect/token")?reply({access_token:ACCESS,refresh_token:REFRESH,expires_in:3600}):reply({},429,{"retry-after":"120"}));
+  await connect(h);const a=(await h.call("add",{label:"Other"})).data.id;await connect(h,a);
+  assert.equal((await h.call("sync",{})).status,429);
+  const count=h.calls.length;
+  assert.equal((await h.call("sync?account="+a,{})).status,429);
+  assert.equal(h.calls.length,count);h.close();
+});
+
+test("a known token subject cannot be used for another member or replace a connected member",async()=>{
+  const token=sub=>["e30",Buffer.from(JSON.stringify({iss:"https://accounts.lidl.com",sub})).toString("base64url"),"signature"].join(".");
+  let subject="one";
+  const h=harness(url=>url.endsWith("/connect/token")?reply({access_token:token(subject),refresh_token:REFRESH,expires_in:3600}):reply([]));
+  await connect(h);
+  const a=(await h.call("add",{label:"Other"})).data.id,q="?account="+a;
+  const tryLogin=async suffix=>{
+    const p=await h.call("start"+suffix,{});
+    const callback="com.lidlplus.app://callback?"+new URLSearchParams({code:"x",state:new URL(p.data.url).searchParams.get("state")});
+    return h.call("finish"+suffix,{callback});
+  };
+  assert.equal((await tryLogin(q)).data.error,"lidl_account_already_connected");
+  subject="two";
+  assert.equal((await tryLogin(q)).status,200);
+  subject="three";
+  assert.equal((await tryLogin("")).data.error,"lidl_account_mismatch");
+  assert.equal((await h.call("status")).data.connected,true);
+  assert.equal((await h.call("status"+q)).data.connected,true);
+  h.close();
 });

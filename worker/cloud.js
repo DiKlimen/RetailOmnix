@@ -18,7 +18,9 @@ globalThis.RetailCloud = (() => {
         receipt_too_large:"Чек слишком большой для облачной базы (до 1 МБ).",
         invalid_receipt:"Некорректный исходный JSON чека.",
         database_unavailable:"Облачная база временно недоступна.",
-        invalid_cursor:"Ошибка постраничной загрузки."
+        invalid_cursor:"Ошибка постраничной загрузки.",
+        lidl_account_invalid:"Аккаунт не найден.",
+        receipt_owner_conflict:"Этот чек уже сохранён за другим аккаунтом; владелец не изменён."
       };
       throw Error(messages[data.error] || "Облачное хранилище: ошибка HTTP " + result.status + ".");
     }
@@ -28,10 +30,16 @@ globalThis.RetailCloud = (() => {
     const all = [];
     let cursor = "";
     do {
-      const { receipts, next } = await request("/api/receipts?" + new URLSearchParams({ after:cursor }));
+      const { receipts, owners, next } = await request("/api/receipts?" + new URLSearchParams({ after:cursor }));
       if (!Array.isArray(receipts) || (next !== null && (typeof next !== "string" || !next || next === cursor)))
         throw Error("Неожиданный формат ответа облачной базы.");
-      for (const raw of receipts) all.push(RetailEngine.parse(JSON.parse(raw)));
+      if(owners!==undefined&&(!Array.isArray(owners)||owners.length!==receipts.length))throw Error("Неожиданный формат владельцев чеков.");
+      receipts.forEach((raw,i)=>{
+        const record=RetailEngine.parse(JSON.parse(raw));
+        const owner=owners?.[i]||{id:"main",label:"Основной"};
+        record.receipt.account_id=owner.id;record.receipt.account_label=owner.label;
+        all.push(record);
+      });
       cursor = next;
     } while (cursor !== null);
     return all;
@@ -46,12 +54,13 @@ globalThis.RetailCloud = (() => {
   }
   async function putRecords(list) {
     for (const row of list) {
-      await request("/api/receipts", {
+      await request("/api/receipts"+(row.receipt.account_id?"?"+new URLSearchParams({account:row.receipt.account_id}):""), {
         method:"POST", headers:{"content-type":"application/json"},
         body:JSON.stringify(row.raw)
       });
       invalidate();
     }
   }
-  return { records, putRecords, invalidate };
+  async function accounts(){return (await request("/api/lidl/accounts")).accounts;}
+  return { records, putRecords, invalidate, accounts };
 })();
