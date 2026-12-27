@@ -16,7 +16,7 @@ let html = replaceOnce(html0, "connect-src 'none'", "connect-src 'self'");
 html = replaceOnce(html, "img-src 'self' data:;", "img-src 'self' data: https://static-coupons.lidlplus.com https://content-media.bonial.biz;");
 html = replaceOnce(html, '</head>', `<link rel="stylesheet" href="./offers.css?v=${key(offersCSS)}"><link rel="stylesheet" href="./catalogs.css?v=${key(catalogsCSS)}"></head>`);
 html = replaceOnce(html, `<script src="./app.js?v=${key(app)}" defer></script>`, `<script src="./cloud.js?v=${key(cloud)}" defer></script><script src="./app.js?v=${key(app)}" defer></script><script src="./lidl-ui.js?v=${key(lidlUI)}" defer></script><script src="./offers-model.js?v=${key(offersModel)}" defer></script><script src="./offers-ui.js?v=${key(offersUI)}" defer></script><script src="./catalogs-ui.js?v=${key(catalogsUI)}" defer></script>`);
-html = replaceOnce(html, "Локальная база · v0.2.3", "Облачная база · v0.6.1");
+html = replaceOnce(html, "Локальная база · v0.2.3", "Облачная база · v0.6.2");
 html = replaceOnce(html, '<div class="job"><b>Новые чеки</b><p>Для загрузки из аккаунта Lidl пока используй проверенный Python-тестер v5. Затем импортируй новые файлы сюда. GitHub Pages не запускает Python.</p></div>', `<div class="job"><h2>Подключение Lidl Plus</h2>
   <div class="toolbar"><label>Аккаунт <select id="lidl-account" aria-label="Аккаунт Lidl"><option value="main">Основной</option></select></label><button id="lidl-add" class="secondary" disabled>+ Добавить аккаунт</button><button id="lidl-rename" class="text-btn" disabled>Переименовать</button></div>
   <p id="lidl-status" role="status">Проверяем подключение…</p>

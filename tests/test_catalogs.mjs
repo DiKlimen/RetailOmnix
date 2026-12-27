@@ -107,6 +107,12 @@ test('price panel separates regular, public and loyalty prices with their own di
  assert.match(html,/−50%/);assert.match(html,/−52%/);assert.match(html,/0,06\s*€ дешевле/);
  assert.match(html,/7,19\s*€ \/ кг/);assert.equal(Model.discount(o),52);
  assert.equal(Model.loyaltyName(o.deals[0]),'Lidl Plus');
+ assert.equal((html.match(/class="kd-lidl-plus-icon"/g)||[]).length,1);
+ assert.match(html,/class="kd-lidl-plus-icon" src="data:image\/png;base64,iVBORw0KGgo/);
+ assert.match(html,/class="kd-price-info"/);assert.match(html,/class="kd-price-value"/);
+ assert.match(html,/Ещё −0,06\s*€/);
+ assert.doesNotMatch(Model.pricesHtml({deals:[d('SPECIAL_PRICE',133,{conditions:[{loyalty:'Kaufland Card',text:''}]})]}),/kd-lidl-plus-icon/);
+ assert.doesNotMatch(Model.pricesHtml({deals:[d('SALES_PRICE',139)]}),/kd-lidl-plus-icon/);
  assert.doesNotMatch(html,/Скидка в каталоге/);
 });
 
