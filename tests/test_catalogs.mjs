@@ -29,7 +29,7 @@ function harness(){const sql=new DatabaseSync(':memory:');let now=Date.parse('20
  const tick=()=>{now+=4000;};return{sql,call,calls,aiCalls,aiMode:v=>aiMode=v,tick,advance:n=>now+=n,mode:v=>mode=v,changed:()=>changed=true,scheduled:()=>handler.scheduled({DB})};}
 const discover=h=>h.call('discover',{}, {lat:49.45,lng:11.08});
 const sync=async(h,id=ids[0])=>{h.tick();return h.call('sync',{}, {region,id});};
-test('KaufDA normalizer preserves variants, prices, loyalty, multiple buys and duplicate page occurrences',()=>{const meta=normalizeShelf(shelf)[0];assert.equal(meta.start,'2026-12-27T23:00:00.000Z');assert.equal(meta.pages,2);const list=normalizeCatalog(pages(),meta);assert.equal(list.length,2);const item=list.find(o=>o.id===oid);assert.deepEqual(item.pages,[1,2]);assert.equal(item.deals[2].conditions[0].loyalty,'XTRA');assert.equal(Model.price(item,'SALES_PRICE'),88);assert.equal(Model.discount(item),56);assert.equal(item.deals[3].min,300);assert.equal(list.find(o=>o.id===oid2).products.length,2);assert.equal(item.products[0].gtin,null);assert.throws(()=>normalizeCatalog({contents:[{number:0,offers:[]}]},meta));assert.throws(()=>normalizeCatalog(pages(ids[1]),meta));assert.equal(normalizeShelf({contents:[brood(),{content:{type:'AD'}}]}).length,1);});
+test('KaufDA normalizer preserves variants, prices, loyalty, multiple buys and duplicate page occurrences',()=>{const meta=normalizeShelf(shelf)[0];assert.equal(meta.start,'2026-12-27T23:00:00.000Z');assert.equal(meta.pages,2);const list=normalizeCatalog(pages(),meta);assert.equal(list.length,2);const item=list.find(o=>o.id===oid);assert.deepEqual(item.pages,[1,2]);assert.equal(item.deals[2].conditions[0].loyalty,'XTRA');assert.equal(Model.price(item,'SALES_PRICE'),88);assert.equal(Model.discount(item),62);assert.equal(item.deals[3].min,300);assert.equal(list.find(o=>o.id===oid2).products.length,2);assert.equal(item.products[0].gtin,null);assert.throws(()=>normalizeCatalog({contents:[{number:0,offers:[]}]},meta));assert.throws(()=>normalizeCatalog(pages(ids[1]),meta));assert.equal(normalizeShelf({contents:[brood(),{content:{type:'AD'}}]}).length,1);});
 test('GTIN validates checksum and retains leading zeros, invalid codes cannot be confirmed',()=>{assert.equal(validGTIN(gtin),true);assert.equal(validGTIN(canonical),true);assert.equal(validGTIN('4018077004378'),false);assert.equal(validGTIN('00000000'),false);assert.equal(validGTIN(4018077004377),false);});
 test('discovery and snapshots are durable, duplicate sync does not create new history, price change does',async()=>{const h=harness();assert.equal((await h.scheduled()).reason,'disabled');let r=await discover(h);assert.equal(r.status,200);assert.equal(r.data.brochures,2);assert.match(h.calls[0],/www\.kaufda\.de\/api\/shelf/);assert.equal((await h.call('sync',{}, {region,id:ids[0]})).data.error,'catalog_cooldown');r=await sync(h);assert.equal(r.status,200,JSON.stringify(r.data));assert.equal(r.data.offers,2);assert.equal(r.data.products,3);const id=r.data.snapshot;const rows=(await h.call('offers',{snapshot:id})).data.rows;assert.equal(rows.length,2);assert.equal((await sync(h)).data.changed,false);h.changed();r=await sync(h);assert.equal(r.data.changed,true);assert.notEqual(r.data.snapshot,id);let history=(await h.call('snapshots',{region,id:ids[0]})).data.rows;assert.equal(history.length,2);const cats=(await h.call('list',{region})).data.rows;assert.equal(cats.find(c=>c.id===ids[0]).snapshot,r.data.snapshot);assert.equal((await h.call('offers',{snapshot:id})).data.rows.find(o=>o.id===oid).deals[0].min,88);h.sql.close();});
 test('REWE CSV candidates, batch coverage, OFF search and confirmed cross-retailer comparison',async()=>{const h=harness();await discover(h);const a=(await sync(h)).data.snapshot,b=(await sync(h,ids[1])).data.snapshot;const ref=await h.call('reference',{}, {rows:[{ean:gtin,name:'Lorenz Crunchips Paprika 150g',brand:'Lorenz',quantity:'150 g'},{ean:'123',name:'invalid'}]});assert.deepEqual(ref.data,{imported:1,skipped:1});const params={snapshot:a,offer:oid,position:0};assert.equal((await h.call('candidates',params)).data.rows[0].gtin,canonical);assert.equal((await h.call('suggestions',{snapshot:a})).data.rows[0].gtin,canonical);assert.equal((await h.call('compare',{region,gtin})).data.rows.length,0);assert.equal((await h.call('confirm',{}, {...params,gtin:'123'})).status,400);assert.equal((await h.call('confirm',{}, {...params,gtin})).status,200);assert.equal((await h.call('confirm',{}, {...params,snapshot:b,gtin})).status,200);let compare=(await h.call('compare',{region,gtin})).data.rows;assert.equal(compare.length,2);assert.deepEqual(new Set(compare.map(r=>r.catalog.retailer)),new Set(['Lidl','Kaufland']));assert.equal((await h.call('offers',{snapshot:a})).data.links[0].gtin,canonical);assert.equal((await h.call('off',{},params)).data.rows[0].gtin,canonical);assert.equal((await h.call('off',{},params)).data.error,'catalog_cooldown');await h.call('unconfirm',{}, {...params,gtin});assert.equal((await h.call('compare',{region,gtin})).data.rows.length,1);h.sql.close();});
@@ -95,4 +95,48 @@ test('long translations are split without dropping text; oversize inputs fail vi
  const chunks=splitTranslation(['a'.repeat(1000),'b'.repeat(2000),'c'.repeat(1000)]);
  assert.ok(chunks.every(x=>x.length<=1100));assert.equal(chunks.join('').replace(/\n/g,'').length,4000);
  assert.throws(()=>splitTranslation(['x'.repeat(6001)]));
+});
+
+test('price panel separates regular, public and loyalty prices with their own discounts',()=>{
+ const d=(type,min,extra={})=>({type,min,max:min,currency:'EUR',unit:'',description:'',conditions:[],...extra});
+ const o={deals:[d('SPECIAL_PRICE',133,{conditions:[{text:'Mit Lidl Plus',loyalty:''}],unit:'1 kg = 7.19'}),d('SALES_PRICE',139,{unit:'1 kg = 7.51'}),d('REGULAR_PRICE',279)],discount:{type:'DISCOUNT_PERCENTAGE',value:'50'}};
+ const html=Model.pricesHtml(o);
+ assert.ok(html.indexOf('Обычная цена')<html.indexOf('Акция без карты'));
+ assert.ok(html.indexOf('Акция без карты')<html.indexOf('С Lidl Plus'));
+ assert.match(html,/2,79\s*€/);assert.match(html,/1,39\s*€/);assert.match(html,/1,33\s*€/);
+ assert.match(html,/−50%/);assert.match(html,/−52%/);assert.match(html,/0,06\s*€ дешевле/);
+ assert.match(html,/7,19\s*€ \/ кг/);assert.equal(Model.discount(o),52);
+ assert.equal(Model.loyaltyName(o.deals[0]),'Lidl Plus');
+ assert.doesNotMatch(html,/Скидка в каталоге/);
+});
+
+test('price panel preserves UVP, quantity conditions, ranges and independently advertised discounts',()=>{
+ const d=(type,min,extra={})=>({type,min,max:min,currency:'EUR',unit:'',description:'',conditions:[],...extra});
+ const uvp={deals:[d('RECOMMENDED_RETAIL_PRICE',300),d('SALES_PRICE',150)]};
+ assert.match(Model.pricesHtml(uvp),/Рекомендованная цена \(UVP\)/);
+ assert.match(Model.pricesHtml(uvp),/Скидки рассчитаны от рекомендованной цены/);
+ const o={deals:[d('REGULAR_PRICE',299),d('SALES_PRICE',398,{conditions:[{text:'2 für 3,98 €'}]}),d('SPECIAL_PRICE',100,{max:199,conditions:[{text:'Mit Lidl Plus',loyalty:'Lidl Plus'}]}),d('SPECIAL_PRICE',99,{conditions:[{text:'Nur ab 2 Stück',loyalty:'Lidl Plus'}]})],discount:{type:'DISCOUNT_PERCENTAGE',value:'30'}};
+ const html=Model.pricesHtml(o);
+ assert.match(html,/Акция при покупке нескольких/);assert.match(html,/2 für 3,98 €/);
+ assert.match(html,/1,00\s*€ – 1,99\s*€/);assert.match(html,/При покупке нескольких/);
+ assert.match(html,/Скидка в каталоге.*−30%/);
+ assert.doesNotMatch(html,/kd-price-percent/);assert.doesNotMatch(html,/дешевле, чем без карты/);
+ assert.equal(Model.discount(o),30);
+ const ambiguous={deals:[d('REGULAR_PRICE',300),d('REGULAR_PRICE',400),d('SALES_PRICE',100)]};
+ assert.doesNotMatch(Model.pricesHtml(ambiguous),/kd-price-percent/);
+ const missing={deals:[d('SALES_PRICE',100,{max:null}),d('SPECIAL_PRICE',null,{max:300}),d('OTHER',null,{description:'<img onerror=alert(1)>'})]};
+ assert.match(Model.pricesHtml(missing),/от 1,00\s*€/);
+ assert.match(Model.pricesHtml(missing),/до 3,00\s*€/);
+ assert.match(Model.pricesHtml(missing),/&lt;img onerror=alert\(1\)&gt;/);
+ assert.doesNotMatch(Model.pricesHtml(missing),/<img/);
+});
+
+
+test('an OTHER deal with loyalty metadata is not interpreted as a card selling price',()=>{
+ const regular={type:'REGULAR_PRICE',min:1000,max:1000,currency:'EUR',conditions:[]};
+ const other={type:'OTHER',min:100,max:100,currency:'EUR',conditions:[{loyalty:'Lidl Plus',text:'Mit Lidl Plus'}],description:'Coupon'};
+ const offer={deals:[regular,other]};
+ assert.match(Model.pricesHtml(offer),/Условия предложения · Lidl Plus/);
+ assert.doesNotMatch(Model.pricesHtml(offer),/kd-price-percent/);
+ assert.equal(Model.discount(offer),null);
 });

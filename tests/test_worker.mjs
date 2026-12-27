@@ -51,7 +51,7 @@ test("cloud UI uses shared assets, same-origin API and no destructive controls",
   assert.match(res.headers.get("content-security-policy"),/connect-src 'self'/);
   assert.equal(res.headers.get("cache-control"),"no-store");
   const html = await res.text();
-  assert.match(html,/Облачная база · v0\.6\.0/);
+  assert.match(html,/Облачная база · v0\.6\.1/);
   assert.match(html,/cloud\.js\?v=/);
   assert.match(html,/lidl-ui\.js\?v=/);
   assert.match(html,/Подключение Lidl Plus/);

@@ -26,7 +26,7 @@ test('catalog UI opens offer photo, exact original page and on-demand Russian co
  const image='https://content-media.bonial.biz/abc/main.jpg',pageImage='https://content-media.bonial.biz/abc/zoomlarge_page_0.jpg?impolicy=zoomlarge';
  const id='a-b',snap='snapshot-1',offerId='offer-1';
  const start='2026-12-28T00:00:00Z',end='2027-01-03T00:00:00Z';
- const offer={id:offerId,page:1,pages:[1,3],image,products:[{name:'Pringles',brand:'',description:'Je 185 g',category:['Chips'],key:'product',image}],profiles:[{start,end}],deals:[{type:'SPECIAL_PRICE',currency:'EUR',min:133,max:133,unit:'1 kg = 7.19',description:'',conditions:[{loyalty:'Lidl Plus',text:'Mit Lidl Plus'}]}]};
+ const offer={id:offerId,page:1,pages:[1,3],image,products:[{name:'Pringles',brand:'',description:'Je 185 g',category:['Chips'],key:'product',image}],profiles:[{start,end}],deals:[{type:'SPECIAL_PRICE',currency:'EUR',min:133,max:133,unit:'1 kg = 7.19',description:'',conditions:[{loyalty:'',text:'Mit Lidl Plus'}]}]};
  const catalog={id,retailer:'Lidl',title:'Weekly',pages:54,image,start,end,store:'Nürnberg',snapshot:snap,offer_count:1,product_count:1};
  const open=new El();open.dataset.open=id;el('kd-catalog-list').buttons={open};
  const calls=[],events={};
@@ -48,7 +48,7 @@ test('catalog UI opens offer photo, exact original page and on-demand Russian co
  await events['retailomnix:catalogs-open']();
  await open.onclick();
  const list=el('kd-offers').innerHTML;
- assert.match(list,/data-kd-zoom=/);assert.match(list,/data-kd-preview-offer="offer-1"/);assert.match(list,/Страница каталога 1/);assert.match(list,/Страница каталога 3/);assert.match(list,/Перевести на русский/);
+ assert.match(list,/data-kd-zoom=/);assert.match(list,/data-kd-preview-offer="offer-1"/);assert.match(list,/Страница каталога 1/);assert.match(list,/Страница каталога 3/);assert.match(list,/Перевести на русский/);assert.match(list,/kd-price-card/);assert.match(list,/С Lidl Plus/);assert.match(list,/7,19\s*€ \/ кг/);
  assert.equal(calls.some(c=>c.route==='translate'||c.route==='page'),false);
  const click=async(dataset,img)=>{const button=new El();button.dataset=dataset;button.img=img;await el('catalogs').onclick({target:button});};
  await click({kdZoom:image,kdPreviewOffer:offerId},{alt:'Pringles'});

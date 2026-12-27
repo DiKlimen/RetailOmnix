@@ -9,13 +9,92 @@ const stamp=v=>v?new Date(v).toLocaleString('ru-RU',{timeZone:'Europe/Berlin'}):
 const safeImg=v=>{try{const u=new URL(v);return u.protocol==='https:'&&u.hostname==='content-media.bonial.biz'&&!u.username&&!u.password&&!u.port&&!u.hash;}catch{return false;}};
 const img=(v,alt,offerId=null)=>safeImg(v)?`<button type="button" class="kd-thumb-button" data-kd-zoom="${h(v)}"${offerId?` data-kd-preview-offer="${h(offerId)}"`:''} aria-label="Увеличить изображение: ${h(alt)}"><img class="kd-thumb" src="${h(v)}" alt="${h(alt)}" loading="lazy" referrerpolicy="no-referrer"></button>`:'';
 const phase=(o,now=Date.now())=>o.profiles.some(p=>Date.parse(p.start)<=now&&Date.parse(p.end)>=now)?'active':o.profiles.some(p=>Date.parse(p.start)>now)?'future':'expired';
-function isMulti(d){return d.conditions.some(c=>/\b\d+\s*(?:für|fuer|x|\+)|\bab\s+\d|\bbeim kauf\b/i.test(c.text));}
-function price(o,type){const p=o.deals.filter(d=>d.type===type&&d.currency==='EUR'&&d.min===d.max&&Number.isFinite(d.min)&&!isMulti(d));return p.length&&p.every(d=>d.min===p[0].min)?p[0].min:null;}
-function discount(o){if(o.discount?.type==='DISCOUNT_PERCENTAGE'&&/^\d+(?:[.,]\d+)?$/.test(o.discount.value))return Number(o.discount.value.replace(',','.'));const sale=price(o,'SALES_PRICE'),old=price(o,'REGULAR_PRICE')??price(o,'RECOMMENDED_RETAIL_PRICE');return sale!==null&&old>sale?Math.round((1-sale/old)*100):null;}
+// A price can be a package total, a range, or conditional. Only calculate
+// a percent for clearly comparable single purchase prices.
+const notes=d=>[...(d.conditions||[]).map(c=>c.text),d.description].filter(Boolean);
+const cardNames=['Lidl Plus','Kaufland Card XTRA','Kaufland Card','REWE Bonus','Penny App','Edeka App','ROSSMANN App','PAYBACK'];
+function textCard(v){
+ const text=String(v??'').trim();
+ for(const name of cardNames){
+  const n=name.toLowerCase(),t=text.toLowerCase();
+  if(new RegExp('^(?:nur\\s+)?mit\\s+(?:der\\s+)?'+n+'(?:[- ](?:app|karte))?[.!]?$', 'i').test(t))return name;
+ }
+ return '';
+}
+function loyaltyName(d){return [...new Set([...(d.conditions||[]).map(c=>c.loyalty).filter(Boolean),...notes(d).map(textCard).filter(Boolean)])].join(', ');}
+function isMulti(d){return notes(d).some(t=>/\b\d+\s*(?:für|fuer|x\b|\+)|\bab\s+\d|\bbeim kauf\b|\b(?:kaufe|kauf|beim abnehmen von|bei abnahme von)\s+\d|\b\d+\s*(?:stück|stueck)\s+kaufen/i.test(t));}
+function plain(d){
+ const card=loyaltyName(d);
+ return !isMulti(d)&&notes(d).every(t=>!!card&&(normalize(t)===normalize(card)||!!textCard(t)||normalize(t)==='mit '+normalize(card)));
+}
+function fixed(d){return d.currency==='EUR'&&Number.isFinite(d.min)&&d.min===d.max;}
+function price(o,type){const p=o.deals.filter(d=>d.type===type&&fixed(d)&&plain(d)&&!loyaltyName(d));return p.length&&p.every(d=>d.min===p[0].min)?p[0].min:null;}
+function reference(o){
+ for(const type of ['REGULAR_PRICE','RECOMMENDED_RETAIL_PRICE']){
+  const rows=o.deals.filter(d=>d.type===type);
+  if(!rows.length)continue;
+  const p=price(o,type);
+  return p!==null&&p>0&&rows.every(d=>fixed(d)&&plain(d)&&!loyaltyName(d)&&d.min===p)?{type,value:p}:null;
+ }
+ return null;
+}
+function kindOf(d){
+ if(d.type==='REGULAR_PRICE'||d.type==='RECOMMENDED_RETAIL_PRICE')return 'reference';
+ if(['SALES_PRICE','SPECIAL_PRICE'].includes(d.type)&&loyaltyName(d))return 'card';
+ if(d.type==='SALES_PRICE')return 'sale';
+ if(d.type==='SPECIAL_PRICE')return 'special';
+ return 'other';
+}
+function samePrice(rows,d){return rows.length>0&&rows.every(r=>fixed(r)&&r.min===d.min);}
+function calculatedDiscount(o,d,ref){
+ if(!ref||!fixed(d)||!plain(d)||d.min>=ref.value)return null;
+ const kind=kindOf(d);
+ if(kind!=='sale'&&kind!=='card')return null;
+ const peers=o.deals.filter(r=>kindOf(r)===kind&&plain(r)&&(kind!=='card'||loyaltyName(r)===loyaltyName(d)));
+ if(!samePrice(peers,d))return null;
+ const percent=Math.round((1-d.min/ref.value)*100);return percent>0?percent:null;
+}
+function advertisedDiscount(o){const v=o.discount?.type==='DISCOUNT_PERCENTAGE'&&/^\d+(?:[.,]\d+)?%?$/.test(o.discount.value)?Number(o.discount.value.replace(',','.').replace('%','')):NaN;return Number.isFinite(v)&&v>=0&&v<=100?v:null;}
+function discount(o){const ref=reference(o),values=[advertisedDiscount(o),...o.deals.map(d=>calculatedDiscount(o,d,ref))].filter(v=>v!==null);return values.length?Math.max(...values):null;}
+function amountText(d){
+ if(d.currency==='EUR'){
+  const lo=Number.isFinite(d.min),hi=Number.isFinite(d.max);
+  if(lo&&hi)return d.min===d.max?money(d.min):money(d.min)+' – '+money(d.max);
+  if(lo)return 'от '+money(d.min);
+  if(hi)return 'до '+money(d.max);
+ }
+ return '';
+}
+function unitText(unit){
+ const m=String(unit??'').match(/^(\d+(?:[.,]\d+)?)\s*(kg|g|l|ml|stk\.?|stück|m|m²)\s*=\s*(\d+(?:[.,]\d+)?)\s*(?:€|EUR)?$/i);
+ if(!m)return unit||'';
+ const names={kg:'кг',g:'г',l:'л',ml:'мл',stk:'шт.','stk.':'шт.',stück:'шт.',m:'м','m²':'м²'},n=Number(m[1].replace(',','.')),p=Number(m[3].replace(',','.'));
+ return money(Math.round(p*100))+' / '+(n===1?'':n.toLocaleString('ru-RU')+' ')+names[m[2].toLowerCase()];
+}
+function pricesHtml(o){
+ const deals=o.deals||[],ref=reference(o),hasCard=deals.some(d=>kindOf(d)==='card'),base=price(o,'SALES_PRICE'),published=advertisedDiscount(o);
+ const calc=deals.map(d=>calculatedDiscount(o,d,ref));
+ const order={reference:0,sale:1,special:2,card:3,other:4};
+ const sorted=deals.map((d,i)=>({d,i})).sort((a,b)=>order[kindOf(a.d)]-order[kindOf(b.d)]||a.i-b.i);
+ let html=sorted.map(({d,i})=>{
+  const kind=kindOf(d),loyalty=loyaltyName(d),multi=isMulti(d),simple=plain(d),amount=amountText(d),percent=calc[i];
+  const label=kind==='reference'?(d.type==='REGULAR_PRICE'?'Обычная цена':'Рекомендованная цена (UVP)')+(loyalty?' · '+loyalty:''):kind==='card'?'С '+loyalty:kind==='sale'?(multi?'Акция при покупке нескольких':!simple?'Акция с условием':hasCard?'Акция без карты':'Акционная цена'):kind==='special'?(multi?'Спеццена при покупке нескольких':'Специальная цена'):'Условия предложения'+(loyalty?' · '+loyalty:'');
+  const unit=unitText(d.unit),extra=[...new Set(notes(d).filter(t=>!loyalty||!textCard(t)&&normalize(t)!==normalize(loyalty)&&normalize(t)!=='mit '+normalize(loyalty)))];
+  const struck=kind==='reference'&&fixed(d)&&plain(d)&&!loyalty&&deals.some(r=>calc[deals.indexOf(r)]!==null)&&ref?.type===d.type&&ref?.value===d.min;
+  // A card price is not necessarily cheaper; never market it as such unless the regular sale is comparable.
+  const comparableSale=base!==null&&deals.filter(r=>kindOf(r)==='sale'&&plain(r)).every(r=>fixed(r)&&r.min===base);
+  const saving=kind==='card'&&fixed(d)&&simple&&comparableSale&&base>d.min&&samePrice(deals.filter(r=>kindOf(r)==='card'&&plain(r)&&loyaltyName(r)===loyalty),d)?base-d.min:null;
+  return `<div class="kd-price-row kd-price-${kind}${multi||!simple?' kd-price-conditional':''}"><div class="kd-price-label">${h(label)}</div><div class="kd-price-amount-line">${amount?`<span class="kd-price-amount${struck?' kd-price-struck':''}">${h(amount)}</span>`:''}${percent!==null?`<span class="kd-price-percent" title="${ref.type==='REGULAR_PRICE'?'Расчёт от обычной цены':'Расчёт от рекомендованной цены (UVP)'}">−${percent}%</span>`:''}</div>${unit?`<div class="kd-price-unit">${h(unit)}</div>`:''}${multi&&kind==='card'?'<div class="kd-price-condition">При покупке нескольких</div>':''}${extra.length?`<div class="kd-price-condition">${extra.map(h).join(' · ')}</div>`:''}${saving!==null?`<div class="kd-price-extra">Ещё ${h(money(saving))} дешевле, чем без карты</div>`:''}${!amount&&!extra.length&&!unit?'<div class="kd-price-condition">Цена не указана</div>':''}</div>`;
+ }).join('');
+ if(!deals.length)html='<div class="kd-price-condition">Цена не указана</div>';
+ if(calc.some(v=>v!==null))html+=`<div class="kd-price-caption">Скидки рассчитаны от ${ref.type==='REGULAR_PRICE'?'обычной цены':'рекомендованной цены (UVP)'}.</div>`;
+ if(published!==null&&!calc.includes(published))html+=`<div class="kd-price-published"><span>Скидка в каталоге</span><strong>−${h(published.toLocaleString('ru-RU'))}%</strong></div>`;
+ return html;
+}
 function parseCSV(text){const lines=[];let row=[],cell='',quoted=false;const delim=(text.split(/\r?\n/,1)[0].match(/;/g)||[]).length>(text.split(/\r?\n/,1)[0].match(/,/g)||[]).length?';':',';for(let i=0;i<text.length;i++){const c=text[i];if(c==='"'){if(quoted&&text[i+1]==='"'){cell+='"';i++;}else quoted=!quoted;}else if(c===delim&&!quoted){row.push(cell);cell='';}else if((c==='\n'||c==='\r')&&!quoted){if(c==='\r'&&text[i+1]==='\n')i++;row.push(cell);if(row.some(Boolean))lines.push(row);row=[];cell='';}else cell+=c;}if(quoted)throw Error('Незакрытые кавычки в CSV.');if(cell||row.length){row.push(cell);lines.push(row);}const head=(lines.shift()||[]).map(x=>x.replace(/^\uFEFF/,'').trim().toLowerCase());const indices=['ean','name','brand','grammage'].map(s=>head.indexOf(s));if(indices[0]<0||indices[1]<0)throw Error('CSV должен содержать колонки ean и name.');return lines.map(r=>({ean:r[indices[0]]?.trim()||'',name:r[indices[1]]||'',brand:r[indices[2]]||'',quantity:r[indices[3]]||r[head.indexOf('quantity')]||''}));}
 const candidateScore=(p,r)=>{const a=new Set(normalize(p.name).split(' ').filter(x=>x.length>2)),b=new Set(normalize(r.name).split(' '));const overlap=[...a].filter(x=>b.has(x)).length/Math.max(1,a.size);const sizes=s=>[...String(s).toLowerCase().matchAll(/(\d+(?:[.,]\d+)?)\s*[- ]?\s*(kg|g|ml|l)\b/g)].map(m=>Number(m[1].replace(',','.'))*(['kg','l'].includes(m[2])?1000:1)+(['kg','g'].includes(m[2])?'g':'ml'));const x=sizes(p.description),y=sizes(r.quantity+' '+r.name);return (normalize(p.brand)&&normalize(p.brand)===normalize(r.brand)?3:0)+overlap*3+(x.some(v=>y.includes(v))?2:0)+(r.german?0.25:0);};
 // Export model helpers for regression tests without requiring a DOM.
-const Model={normalize,phase,price,discount,parseCSV,candidateScore,isMulti,img,safeImg};if(typeof module==='object'&&module.exports){module.exports=Model;return;}
+const Model={normalize,phase,price,discount,parseCSV,candidateScore,isMulti,img,safeImg,pricesHtml,loyaltyName,unitText};if(typeof module==='object'&&module.exports){module.exports=Model;return;}
 const $=id=>document.getElementById(id);if(!$('catalogs'))return;
 let region='49.45,11.08',rows=[],selected=new Set(),catalog=null,snapshot=null,offers=[],links=new Map(),busy=false,initialized=false,cfg={},page=0,prefs=[],candidateRows=[],candidateContext=null,suggestions=new Map();
 const SIZE=25;
@@ -37,7 +116,6 @@ async function importOne(id){const r=await req('sync',{}, {region,id});msg(`Со
 async function openCatalog(id){catalog=rows.find(r=>r.id===id);if(!catalog?.snapshot)return;const s=await req('snapshots',{region,id});const sel=$('kd-snapshot');sel.replaceChildren();for(const r of s.rows)sel.add(new Option(stamp(r.captured_at)+' · '+r.offer_count+' предложений',r.id));sel.value=catalog.snapshot;$('kd-detail').hidden=false;$('kd-catalog-title').textContent=catalog.retailer+' · '+catalog.title;$('kd-catalog-dates').textContent=day(catalog.start)+' – '+day(catalog.end)+' · '+catalog.store;await loadOffers(sel.value);$('kd-detail').scrollIntoView?.({behavior:'smooth',block:'start'});}
 async function loadOffers(id){snapshot=id;offers=[];links=new Map();suggestions=new Map();$('kd-analyze-result').textContent='';$('kd-match').hidden=true;candidateContext=null;let cursor=0;do{const r=await req('offers',{snapshot:id,after:cursor});offers.push(...r.rows);for(const l of r.links){if(!links.has(l.product_key))links.set(l.product_key,new Set());links.get(l.product_key).add(l.gtin);}cursor=r.next;}while(cursor!==null);page=0;renderOffers();}
 function purchaseMatches(p){const words=normalize(p.name).split(' ').filter(x=>x.length>=4);if(!words.length)return [];return prefs.filter(x=>words.every(w=>x.normalized.includes(w))).slice(0,5);}
-function dealHtml(d){const amount=d.currency==='EUR'&&d.min!==null?money(d.min)+(d.max!==d.min?' – '+money(d.max):''):d.description||'—';const labels={SALES_PRICE:'Акция',REGULAR_PRICE:'Обычная',RECOMMENDED_RETAIL_PRICE:'UVP',SPECIAL_PRICE:'Спеццена',OTHER:'Условие'};const loyalty=d.conditions.map(c=>c.loyalty).filter(Boolean).join(', ');return `<div class="kd-deal ${loyalty?'kd-loyalty':''}"><span class="muted small">${h(loyalty||labels[d.type]||d.type)}</span> <b>${h(amount)}</b>${d.unit?` <small>${h(d.unit)}</small>`:''}${d.conditions.length||d.description?`<div class="muted small">${h([d.conditions.map(c=>c.text).filter(Boolean).join(' · '),d.description].filter(Boolean).join(' · '))}</div>`:''}</div>`;}
 // Accessible modal preview, scoped to the catalog section; no external scripts.
 let previewVersion=0;
 const pagePreviewCache=new Map();
@@ -117,12 +195,12 @@ $('catalogs').addEventListener('click',e=>{
  else if(button.dataset.kdTranslate){return previewTranslation(button.dataset.kdTranslate);}
 });
 function renderOffers(){const q=normalize($('kd-search').value),phaseFilter=$('kd-offer-phase').value,kind=$('kd-offer-kind').value,sort=$('kd-sort').value;
- let list=offers.filter(o=>(!q||normalize(o.products.map(p=>[p.brand,p.name,p.description,...p.category,...(links.get(p.key)||[]),p.gtin].join(' ')).join(' ')).includes(q))&&(phaseFilter==='all'||phase(o)===phaseFilter)&&(kind==='all'||kind==='card'&&o.deals.some(d=>d.conditions.some(c=>c.loyalty))||kind==='discount'&&discount(o)!==null||kind==='matched'&&o.products.some(p=>p.gtin||links.has(p.key))||kind==='suggested'&&o.products.some(p=>suggestions.has(p.key))||kind==='purchased'&&o.products.some(p=>purchaseMatches(p).length)));
+ let list=offers.filter(o=>(!q||normalize(o.products.map(p=>[p.brand,p.name,p.description,...p.category,...(links.get(p.key)||[]),p.gtin].join(' ')).join(' ')).includes(q))&&(phaseFilter==='all'||phase(o)===phaseFilter)&&(kind==='all'||kind==='card'&&o.deals.some(d=>!!loyaltyName(d))||kind==='discount'&&discount(o)!==null||kind==='matched'&&o.products.some(p=>p.gtin||links.has(p.key))||kind==='suggested'&&o.products.some(p=>suggestions.has(p.key))||kind==='purchased'&&o.products.some(p=>purchaseMatches(p).length)));
  if(sort==='discount')list.sort((a,b)=>(discount(b)??-1)-(discount(a)??-1));if(sort==='price')list.sort((a,b)=>(price(a,'SALES_PRICE')??Infinity)-(price(b,'SALES_PRICE')??Infinity));if(sort==='name')list.sort((a,b)=>a.products[0].name.localeCompare(b.products[0].name));
  const pages=Math.max(1,Math.ceil(list.length/SIZE));page=Math.max(0,Math.min(page,pages-1));$('kd-offer-count').textContent=`${list.length} из ${offers.length} предложений · ${offers.reduce((n,o)=>n+o.products.length,0)} вариантов`;
- $('kd-offers').innerHTML=list.slice(page*SIZE,page*SIZE+SIZE).map(o=>`<div class="kd-offer-card">${img(o.image||o.products.find(p=>p.image)?.image,o.products[0].name,o.id)}<div class="kd-card-main">${o.products.map((p,i)=>{const codes=[...new Set([...(p.gtin?[p.gtin]:[]),...(links.get(p.key)||[])])];const matches=purchaseMatches(p);return `<div class="kd-variant"><b>${h([p.brand,p.name].filter(Boolean).join(' '))}</b><div class="muted small">${h(p.description)}</div>${p.category.length?`<div class="muted small">${h(p.category.at(-1))}</div>`:''}${matches.length?`<div class="small offer-good">Возможная покупка: ${h(matches.map(x=>x.name).join(', '))}</div>`:''}<div class="toolbar kd-inline">${codes.map(code=>`<button class="text-btn" data-compare="${h(code)}">${h(code)} · сравнить</button>`).join('')}<button class="text-btn" data-match="${h(o.id)}" data-pos="${i}">${codes.length?'Управлять EAN':suggestions.has(p.key)?'Кандидаты EAN ('+suggestions.get(p.key).length+')':'Найти EAN'}</button></div></div>`;}).join('')}<div class="muted small">Стр. ${h(o.pages.join(', '))} · ${o.profiles.map(p=>day(p.start)+' – '+day(p.end)).join('; ')}</div><div class="kd-offer-actions">${[...new Set(o.pages)].map(n=>`<button type="button" class="secondary" data-kd-page="${n}" data-kd-offer="${h(o.id)}">Страница каталога ${n}</button>`).join('')}<button type="button" class="secondary" data-kd-translate="${h(o.id)}">Перевести на русский</button></div></div><div class="kd-prices">${discount(o)!==null?`<div class="offer-discount">−${discount(o)}%${o.discount?.type==='DISCOUNT_PERCENTAGE'?'':' (расчёт)'}</div>`:''}${o.deals.map(dealHtml).join('')}</div></div>`).join('')||'<p class="muted">Нет предложений по этим фильтрам.</p>';
+ $('kd-offers').innerHTML=list.slice(page*SIZE,page*SIZE+SIZE).map(o=>`<div class="kd-offer-card">${img(o.image||o.products.find(p=>p.image)?.image,o.products[0].name,o.id)}<div class="kd-card-main">${o.products.map((p,i)=>{const codes=[...new Set([...(p.gtin?[p.gtin]:[]),...(links.get(p.key)||[])])];const matches=purchaseMatches(p);return `<div class="kd-variant"><b>${h([p.brand,p.name].filter(Boolean).join(' '))}</b><div class="muted small">${h(p.description)}</div>${p.category.length?`<div class="muted small">${h(p.category.at(-1))}</div>`:''}${matches.length?`<div class="small offer-good">Возможная покупка: ${h(matches.map(x=>x.name).join(', '))}</div>`:''}<div class="toolbar kd-inline">${codes.map(code=>`<button class="text-btn" data-compare="${h(code)}">${h(code)} · сравнить</button>`).join('')}<button class="text-btn" data-match="${h(o.id)}" data-pos="${i}">${codes.length?'Управлять EAN':suggestions.has(p.key)?'Кандидаты EAN ('+suggestions.get(p.key).length+')':'Найти EAN'}</button></div></div>`;}).join('')}<div class="muted small">Стр. ${h(o.pages.join(', '))} · ${o.profiles.map(p=>day(p.start)+' – '+day(p.end)).join('; ')}</div><div class="kd-offer-actions">${[...new Set(o.pages)].map(n=>`<button type="button" class="secondary" data-kd-page="${n}" data-kd-offer="${h(o.id)}">Страница каталога ${n}</button>`).join('')}<button type="button" class="secondary" data-kd-translate="${h(o.id)}">Перевести на русский</button></div></div><div class="kd-prices">${pricesHtml(o)}</div></div>`).join('')||'<p class="muted">Нет предложений по этим фильтрам.</p>';
  for(const b of $('kd-offers').querySelectorAll('[data-match]'))b.onclick=()=>openMatch(b.dataset.match,+b.dataset.pos);for(const b of $('kd-offers').querySelectorAll('[data-compare]'))b.onclick=()=>compare(b.dataset.compare);$('kd-prev').disabled=page===0;$('kd-next').disabled=page>=pages-1;$('kd-page').textContent=`${page+1} / ${pages}`;}
-async function compare(code){const host=$('kd-compare-result');$('kd-compare').hidden=false;host.textContent='Загрузка…';try{const r=await req('compare',{gtin:code,region});host.innerHTML=`<p>GTIN ${h(code)} · только подтверждённые вручную связи, не проверка наличия товара. Условия и варианты могут отличаться.</p>`+r.rows.map(x=>`<div class="kd-offer-card"><div class="kd-card-main"><b>${h(x.catalog.retailer)}</b><div>${h(x.offer.products.map(p=>p.name).join(' / '))}</div><div class="muted small">${x.offer.profiles.map(p=>day(p.start)+' – '+day(p.end)).join('; ')} · стр. ${x.offer.page}</div></div><div class="kd-prices">${x.offer.deals.map(dealHtml).join('')}</div></div>`).join('')+(!r.rows.length?'<p class="muted">Нет подтверждённых совпадений.</p>':'')+(r.truncated?'<p class="muted">Первые 200 предложений.</p>':'');}catch(e){host.textContent=e.message;}$('kd-compare').scrollIntoView?.({block:'start'});}
+async function compare(code){const host=$('kd-compare-result');$('kd-compare').hidden=false;host.textContent='Загрузка…';try{const r=await req('compare',{gtin:code,region});host.innerHTML=`<p>GTIN ${h(code)} · только подтверждённые вручную связи, не проверка наличия товара. Условия и варианты могут отличаться.</p>`+r.rows.map(x=>`<div class="kd-offer-card"><div class="kd-card-main"><b>${h(x.catalog.retailer)}</b><div>${h(x.offer.products.map(p=>p.name).join(' / '))}</div><div class="muted small">${x.offer.profiles.map(p=>day(p.start)+' – '+day(p.end)).join('; ')} · стр. ${x.offer.page}</div></div><div class="kd-prices">${pricesHtml(x.offer)}</div></div>`).join('')+(!r.rows.length?'<p class="muted">Нет подтверждённых совпадений.</p>':'')+(r.truncated?'<p class="muted">Первые 200 предложений.</p>':'');}catch(e){host.textContent=e.message;}$('kd-compare').scrollIntoView?.({block:'start'});}
 function candidateParams(){return {snapshot,offer:candidateContext.id,position:candidateContext.position};}
 function showCandidates(){const p=candidateContext.product;candidateRows.sort((a,b)=>candidateScore(p,b)-candidateScore(p,a));const codes=links.get(p.key)||new Set();$('kd-match-result').innerHTML=[...codes].map(c=>`<div class="kd-candidate"><b>${h(c)}</b><button class="secondary" data-unlink="${h(c)}">Отменить связь</button></div>`).join('')+candidateRows.map((r,i)=>`<div class="kd-candidate"><div><b>${h(r.name)}</b><div class="small">${h([r.brand,r.quantity,r.gtin,r.source].filter(Boolean).join(' · '))}</div></div><button class="secondary" data-confirm="${i}">Подтвердить</button></div>`).join('')+(!candidateRows.length?'<p class="muted">Автоматических кандидатов нет. Можно выполнить поиск в Open Food Facts или ввести код с упаковки.</p>':'');for(const b of $('kd-match-result').querySelectorAll('[data-confirm]'))b.onclick=()=>confirmCode(candidateRows[+b.dataset.confirm].gtin);for(const b of $('kd-match-result').querySelectorAll('[data-unlink]'))b.onclick=()=>confirmCode(b.dataset.unlink,true);}
 async function openMatch(id,position){const o=offers.find(x=>x.id===id),p=o?.products[position];if(!p)return;candidateContext={id,position,product:p};candidateRows=suggestions.get(p.key)?.slice()||[];$('kd-match-title').textContent=[p.brand,p.name].filter(Boolean).join(' ');$('kd-match-info').textContent=p.description;$('kd-match-result').textContent='Поиск в локальном справочнике…';$('kd-ean').value='';$('kd-match').hidden=false;const context=candidateContext;try{const r=await req('candidates',candidateParams());if(candidateContext===context){candidateRows=r.rows;showCandidates();}}catch(e){if(candidateContext===context)$('kd-match-result').textContent=e.message;}$('kd-match').scrollIntoView?.({block:'start'});}
