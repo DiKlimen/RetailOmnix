@@ -7,7 +7,7 @@ const money=v=>Number.isFinite(v)?new Intl.NumberFormat('ru-RU',{style:'currency
 const day=v=>v?new Date(v).toLocaleDateString('ru-RU',{timeZone:'Europe/Berlin'}):'—';
 const stamp=v=>v?new Date(v).toLocaleString('ru-RU',{timeZone:'Europe/Berlin'}):'—';
 const safeImg=v=>{try{const u=new URL(v);return u.protocol==='https:'&&u.hostname==='content-media.bonial.biz'&&!u.username&&!u.password&&!u.port&&!u.hash;}catch{return false;}};
-const img=(v,alt)=>safeImg(v)?`<button type="button" class="kd-thumb-button" data-kd-zoom="${h(v)}" aria-label="Увеличить изображение: ${h(alt)}"><img class="kd-thumb" src="${h(v)}" alt="${h(alt)}" loading="lazy" referrerpolicy="no-referrer"></button>`:'';
+const img=(v,alt,offerId=null)=>safeImg(v)?`<button type="button" class="kd-thumb-button" data-kd-zoom="${h(v)}"${offerId?` data-kd-preview-offer="${h(offerId)}"`:''} aria-label="Увеличить изображение: ${h(alt)}"><img class="kd-thumb" src="${h(v)}" alt="${h(alt)}" loading="lazy" referrerpolicy="no-referrer"></button>`:'';
 const phase=(o,now=Date.now())=>o.profiles.some(p=>Date.parse(p.start)<=now&&Date.parse(p.end)>=now)?'active':o.profiles.some(p=>Date.parse(p.start)>now)?'future':'expired';
 function isMulti(d){return d.conditions.some(c=>/\b\d+\s*(?:für|fuer|x|\+)|\bab\s+\d|\bbeim kauf\b/i.test(c.text));}
 function price(o,type){const p=o.deals.filter(d=>d.type===type&&d.currency==='EUR'&&d.min===d.max&&Number.isFinite(d.min)&&!isMulti(d));return p.length&&p.every(d=>d.min===p[0].min)?p[0].min:null;}
@@ -40,22 +40,49 @@ function purchaseMatches(p){const words=normalize(p.name).split(' ').filter(x=>x
 function dealHtml(d){const amount=d.currency==='EUR'&&d.min!==null?money(d.min)+(d.max!==d.min?' – '+money(d.max):''):d.description||'—';const labels={SALES_PRICE:'Акция',REGULAR_PRICE:'Обычная',RECOMMENDED_RETAIL_PRICE:'UVP',SPECIAL_PRICE:'Спеццена',OTHER:'Условие'};const loyalty=d.conditions.map(c=>c.loyalty).filter(Boolean).join(', ');return `<div class="kd-deal ${loyalty?'kd-loyalty':''}"><span class="muted small">${h(loyalty||labels[d.type]||d.type)}</span> <b>${h(amount)}</b>${d.unit?` <small>${h(d.unit)}</small>`:''}${d.conditions.length||d.description?`<div class="muted small">${h([d.conditions.map(c=>c.text).filter(Boolean).join(' · '),d.description].filter(Boolean).join(' · '))}</div>`:''}</div>`;}
 // Accessible modal preview, scoped to the catalog section; no external scripts.
 let previewVersion=0;
+const pagePreviewCache=new Map();
 function previewStart(title,mode){
  const token=++previewVersion,dialog=$('kd-preview'),image=$('kd-preview-image');
  $('kd-preview-title').textContent=title;$('kd-preview-status').textContent='';$('kd-preview-status').classList.remove('error');
  image.removeAttribute('src');image.alt='';image.hidden=true;
  $('kd-preview-scroller').hidden=mode!=='image';$('kd-preview-scroller').classList.remove('kd-page-view','kd-zoom-large');
- $('kd-preview-zoom').hidden=true;$('kd-preview-zoom').textContent='Увеличить';$('kd-preview-original').hidden=true;$('kd-preview-original').removeAttribute('href');
+ $('kd-preview-zoom').hidden=true;$('kd-preview-zoom').textContent='Увеличить';$('kd-preview-original').hidden=true;$('kd-preview-original').removeAttribute('href');$('kd-preview-original-status').textContent='';$('kd-preview-original-status').classList.remove('error');
  $('kd-preview-text').hidden=mode!=='translation';$('kd-preview-translation').textContent='';$('kd-preview-source').textContent='';$('kd-preview-text-details').open=false;
  if(!dialog.open)dialog.showModal();return token;
 }
 function previewStatus(token,text,error=false){if(token!==previewVersion||!$('kd-preview').open)return;$('kd-preview-status').textContent=text;$('kd-preview-status').classList.toggle('error',error);}
+function originalLink(token,url,label){
+ if(token!==previewVersion||!$('kd-preview').open||!safeImg(url))return;
+ const link=$('kd-preview-original');link.href=url;link.textContent=label;link.hidden=false;
+}
+async function pageImageFor(snap,id,num){
+ const key=JSON.stringify([snap,num]),cached=pagePreviewCache.get(key);
+ if(cached)return cached;
+ const r=await req('page',{}, {snapshot:snap,offer:id,page:num});
+ if(r.page!==num||!safeImg(r.image))throw Error('Источник не предоставил изображение этой страницы.');
+ if(pagePreviewCache.size>=200)pagePreviewCache.delete(pagePreviewCache.keys().next().value);
+ pagePreviewCache.set(key,r.image);return r.image;
+}
+async function resolveOriginalPage(token,id){
+ const o=offers.find(x=>x.id===id),snap=snapshot;
+ if(!o||!snap)return;
+ const num=o.pages.includes(o.page)?o.page:o.pages[0];
+ if(!Number.isInteger(num))return;
+ const status=$('kd-preview-original-status');status.textContent='Получаю ссылку на страницу '+num+'…';
+ try{
+  const url=await pageImageFor(snap,id,num);
+  if(token!==previewVersion||!$('kd-preview').open)return;
+  status.textContent='';originalLink(token,url,'Открыть оригинал страницы '+num+' ↗');
+ }catch(e){
+  if(token!==previewVersion||!$('kd-preview').open)return;
+  status.textContent='Оригинал страницы недоступен: '+e.message;status.classList.add('error');
+ }
+}
 function previewImage(token,url,alt,wholePage=false){
  if(token!==previewVersion||!$('kd-preview').open)return;
  if(!safeImg(url)){previewStatus(token,'Изображение отсутствует.',true);return;}
  const image=$('kd-preview-image'),scroller=$('kd-preview-scroller');
  scroller.classList.toggle('kd-page-view',wholePage);scroller.scrollTop=0;scroller.scrollLeft=0;
- $('kd-preview-original').href=url;$('kd-preview-original').hidden=false;
  image.alt=alt;image.hidden=false;image.onload=()=>{if(token===previewVersion){previewStatus(token,'');$('kd-preview-zoom').hidden=false;}};
  image.onerror=()=>{if(token===previewVersion){image.hidden=true;previewStatus(token,'Не удалось загрузить изображение. Попробуй открыть оригинал.',true);}};
  previewStatus(token,'Загрузка изображения…');image.src=url;
@@ -64,7 +91,7 @@ async function previewPage(id,num){
  const o=offers.find(x=>x.id===id);if(!o||!o.pages.includes(num)||!snapshot)return;
  const token=previewStart('Страница '+num+' · '+(catalog?.retailer||'каталог'),'image');
  previewStatus(token,'Загрузка страницы каталога…');
- try{const r=await req('page',{}, {snapshot,offer:id,page:num});previewImage(token,r.image,'Страница '+num+' каталога',true);}
+ try{const url=await pageImageFor(snapshot,id,num);originalLink(token,url,'Открыть оригинал страницы '+num+' ↗');previewImage(token,url,'Страница '+num+' каталога',true);}
  catch(e){previewStatus(token,e.message,true);}
 }
 async function previewTranslation(id){
@@ -81,7 +108,11 @@ $('kd-preview').addEventListener('click',e=>{if(e.target===$('kd-preview')){cons
 $('kd-preview-zoom').onclick=()=>{const enlarged=$('kd-preview-scroller').classList.toggle('kd-zoom-large');$('kd-preview-zoom').textContent=enlarged?'Уместить':'Увеличить';};
 $('catalogs').addEventListener('click',e=>{
  const button=e.target.closest?.('button');if(!button)return;
- if(button.dataset.kdZoom){const title=button.querySelector('img')?.alt||'Изображение';const t=previewStart(title,'image');previewImage(t,button.dataset.kdZoom,title);}
+ if(button.dataset.kdZoom){const title=button.querySelector('img')?.alt||'Изображение';const t=previewStart(title,'image');previewImage(t,button.dataset.kdZoom,title);
+  if(button.dataset.kdPreviewOffer)return resolveOriginalPage(t,button.dataset.kdPreviewOffer);
+  // A brochure cover has no selected offer/page, so do not mislabel it as a full page.
+  originalLink(t,button.dataset.kdZoom,'Открыть обложку ↗');
+ }
  else if(button.dataset.kdPage){return previewPage(button.dataset.kdOffer,+button.dataset.kdPage);}
  else if(button.dataset.kdTranslate){return previewTranslation(button.dataset.kdTranslate);}
 });
@@ -89,7 +120,7 @@ function renderOffers(){const q=normalize($('kd-search').value),phaseFilter=$('k
  let list=offers.filter(o=>(!q||normalize(o.products.map(p=>[p.brand,p.name,p.description,...p.category,...(links.get(p.key)||[]),p.gtin].join(' ')).join(' ')).includes(q))&&(phaseFilter==='all'||phase(o)===phaseFilter)&&(kind==='all'||kind==='card'&&o.deals.some(d=>d.conditions.some(c=>c.loyalty))||kind==='discount'&&discount(o)!==null||kind==='matched'&&o.products.some(p=>p.gtin||links.has(p.key))||kind==='suggested'&&o.products.some(p=>suggestions.has(p.key))||kind==='purchased'&&o.products.some(p=>purchaseMatches(p).length)));
  if(sort==='discount')list.sort((a,b)=>(discount(b)??-1)-(discount(a)??-1));if(sort==='price')list.sort((a,b)=>(price(a,'SALES_PRICE')??Infinity)-(price(b,'SALES_PRICE')??Infinity));if(sort==='name')list.sort((a,b)=>a.products[0].name.localeCompare(b.products[0].name));
  const pages=Math.max(1,Math.ceil(list.length/SIZE));page=Math.max(0,Math.min(page,pages-1));$('kd-offer-count').textContent=`${list.length} из ${offers.length} предложений · ${offers.reduce((n,o)=>n+o.products.length,0)} вариантов`;
- $('kd-offers').innerHTML=list.slice(page*SIZE,page*SIZE+SIZE).map(o=>`<div class="kd-offer-card">${img(o.image||o.products.find(p=>p.image)?.image,o.products[0].name)}<div class="kd-card-main">${o.products.map((p,i)=>{const codes=[...new Set([...(p.gtin?[p.gtin]:[]),...(links.get(p.key)||[])])];const matches=purchaseMatches(p);return `<div class="kd-variant"><b>${h([p.brand,p.name].filter(Boolean).join(' '))}</b><div class="muted small">${h(p.description)}</div>${p.category.length?`<div class="muted small">${h(p.category.at(-1))}</div>`:''}${matches.length?`<div class="small offer-good">Возможная покупка: ${h(matches.map(x=>x.name).join(', '))}</div>`:''}<div class="toolbar kd-inline">${codes.map(code=>`<button class="text-btn" data-compare="${h(code)}">${h(code)} · сравнить</button>`).join('')}<button class="text-btn" data-match="${h(o.id)}" data-pos="${i}">${codes.length?'Управлять EAN':suggestions.has(p.key)?'Кандидаты EAN ('+suggestions.get(p.key).length+')':'Найти EAN'}</button></div></div>`;}).join('')}<div class="muted small">Стр. ${h(o.pages.join(', '))} · ${o.profiles.map(p=>day(p.start)+' – '+day(p.end)).join('; ')}</div><div class="kd-offer-actions">${[...new Set(o.pages)].map(n=>`<button type="button" class="secondary" data-kd-page="${n}" data-kd-offer="${h(o.id)}">Страница каталога ${n}</button>`).join('')}<button type="button" class="secondary" data-kd-translate="${h(o.id)}">Перевести на русский</button></div></div><div class="kd-prices">${discount(o)!==null?`<div class="offer-discount">−${discount(o)}%${o.discount?.type==='DISCOUNT_PERCENTAGE'?'':' (расчёт)'}</div>`:''}${o.deals.map(dealHtml).join('')}</div></div>`).join('')||'<p class="muted">Нет предложений по этим фильтрам.</p>';
+ $('kd-offers').innerHTML=list.slice(page*SIZE,page*SIZE+SIZE).map(o=>`<div class="kd-offer-card">${img(o.image||o.products.find(p=>p.image)?.image,o.products[0].name,o.id)}<div class="kd-card-main">${o.products.map((p,i)=>{const codes=[...new Set([...(p.gtin?[p.gtin]:[]),...(links.get(p.key)||[])])];const matches=purchaseMatches(p);return `<div class="kd-variant"><b>${h([p.brand,p.name].filter(Boolean).join(' '))}</b><div class="muted small">${h(p.description)}</div>${p.category.length?`<div class="muted small">${h(p.category.at(-1))}</div>`:''}${matches.length?`<div class="small offer-good">Возможная покупка: ${h(matches.map(x=>x.name).join(', '))}</div>`:''}<div class="toolbar kd-inline">${codes.map(code=>`<button class="text-btn" data-compare="${h(code)}">${h(code)} · сравнить</button>`).join('')}<button class="text-btn" data-match="${h(o.id)}" data-pos="${i}">${codes.length?'Управлять EAN':suggestions.has(p.key)?'Кандидаты EAN ('+suggestions.get(p.key).length+')':'Найти EAN'}</button></div></div>`;}).join('')}<div class="muted small">Стр. ${h(o.pages.join(', '))} · ${o.profiles.map(p=>day(p.start)+' – '+day(p.end)).join('; ')}</div><div class="kd-offer-actions">${[...new Set(o.pages)].map(n=>`<button type="button" class="secondary" data-kd-page="${n}" data-kd-offer="${h(o.id)}">Страница каталога ${n}</button>`).join('')}<button type="button" class="secondary" data-kd-translate="${h(o.id)}">Перевести на русский</button></div></div><div class="kd-prices">${discount(o)!==null?`<div class="offer-discount">−${discount(o)}%${o.discount?.type==='DISCOUNT_PERCENTAGE'?'':' (расчёт)'}</div>`:''}${o.deals.map(dealHtml).join('')}</div></div>`).join('')||'<p class="muted">Нет предложений по этим фильтрам.</p>';
  for(const b of $('kd-offers').querySelectorAll('[data-match]'))b.onclick=()=>openMatch(b.dataset.match,+b.dataset.pos);for(const b of $('kd-offers').querySelectorAll('[data-compare]'))b.onclick=()=>compare(b.dataset.compare);$('kd-prev').disabled=page===0;$('kd-next').disabled=page>=pages-1;$('kd-page').textContent=`${page+1} / ${pages}`;}
 async function compare(code){const host=$('kd-compare-result');$('kd-compare').hidden=false;host.textContent='Загрузка…';try{const r=await req('compare',{gtin:code,region});host.innerHTML=`<p>GTIN ${h(code)} · только подтверждённые вручную связи, не проверка наличия товара. Условия и варианты могут отличаться.</p>`+r.rows.map(x=>`<div class="kd-offer-card"><div class="kd-card-main"><b>${h(x.catalog.retailer)}</b><div>${h(x.offer.products.map(p=>p.name).join(' / '))}</div><div class="muted small">${x.offer.profiles.map(p=>day(p.start)+' – '+day(p.end)).join('; ')} · стр. ${x.offer.page}</div></div><div class="kd-prices">${x.offer.deals.map(dealHtml).join('')}</div></div>`).join('')+(!r.rows.length?'<p class="muted">Нет подтверждённых совпадений.</p>':'')+(r.truncated?'<p class="muted">Первые 200 предложений.</p>':'');}catch(e){host.textContent=e.message;}$('kd-compare').scrollIntoView?.({block:'start'});}
 function candidateParams(){return {snapshot,offer:candidateContext.id,position:candidateContext.position};}

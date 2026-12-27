@@ -31,7 +31,7 @@ test('catalog UI opens offer photo, exact original page and on-demand Russian co
  const open=new El();open.dataset.open=id;el('kd-catalog-list').buttons={open};
  const calls=[],events={};
  const reply=data=>new Response(JSON.stringify(data),{headers:{'content-type':'application/json'}});
- let delay;
+ let delay, failPage=false;
  const fetch=async(path,opts)=>{
   const u=new URL(path,'https://test.invalid'),route=u.pathname.split('/').at(-1);calls.push({route,body:opts.body?JSON.parse(opts.body):null});
   switch(route){
@@ -39,7 +39,7 @@ test('catalog UI opens offer photo, exact original page and on-demand Russian co
    case 'list':return reply({rows:[catalog]});
    case 'snapshots':return reply({rows:[{id:snap,captured_at:Date.now(),offer_count:1}]});
    case 'offers':return reply({rows:[offer],links:[],next:null});
-   case 'page':return reply({page:1,image:pageImage});
+   case 'page':if(failPage)return new Response(JSON.stringify({error:'catalog_page_missing'}),{status:404,headers:{'content-type':'application/json'}});return reply({page:JSON.parse(opts.body).page,image:JSON.parse(opts.body).page===1?pageImage:pageImage.replace('page_0','page_2')});
    case 'translate':if(delay)await delay;return reply({original:'Mit Lidl Plus',translation:'С картой Lidl Plus'});
    default:assert.fail(route);
   }
@@ -48,17 +48,24 @@ test('catalog UI opens offer photo, exact original page and on-demand Russian co
  await events['retailomnix:catalogs-open']();
  await open.onclick();
  const list=el('kd-offers').innerHTML;
- assert.match(list,/data-kd-zoom=/);assert.match(list,/Страница каталога 1/);assert.match(list,/Страница каталога 3/);assert.match(list,/Перевести на русский/);
+ assert.match(list,/data-kd-zoom=/);assert.match(list,/data-kd-preview-offer="offer-1"/);assert.match(list,/Страница каталога 1/);assert.match(list,/Страница каталога 3/);assert.match(list,/Перевести на русский/);
  assert.equal(calls.some(c=>c.route==='translate'||c.route==='page'),false);
  const click=async(dataset,img)=>{const button=new El();button.dataset=dataset;button.img=img;await el('catalogs').onclick({target:button});};
- await click({kdZoom:image},{alt:'Pringles'});
- assert.equal(el('kd-preview').open,true);assert.equal(el('kd-preview-image').src,image);assert.equal(el('kd-preview-original').href,image);
+ await click({kdZoom:image,kdPreviewOffer:offerId},{alt:'Pringles'});
+ assert.equal(el('kd-preview').open,true);assert.equal(el('kd-preview-image').src,image);assert.equal(el('kd-preview-original').href,pageImage);assert.notEqual(el('kd-preview-original').href,el('kd-preview-image').src);assert.match(el('kd-preview-original').textContent,/страницы 1/);
  el('kd-preview-image').onload();assert.equal(el('kd-preview-zoom').hidden,false);
  el('kd-preview-zoom').onclick();assert.equal(el('kd-preview-scroller').classList.contains('kd-zoom-large'),true);
  el('kd-preview-close').onclick();assert.equal(el('kd-preview').open,false);
  await click({kdOffer:offerId,kdPage:'1'});
  assert.equal(el('kd-preview-image').src,pageImage);assert.equal(el('kd-preview-scroller').classList.contains('kd-page-view'),true);
- assert.deepEqual(calls.find(c=>c.route==='page').body,{snapshot:snap,offer:offerId,page:1});
+ assert.deepEqual(calls.find(c=>c.route==='page').body,{snapshot:snap,offer:offerId,page:1});assert.equal(calls.filter(c=>c.route==='page').length,1);
+ el('kd-preview-close').onclick();
+ // A failed full-page lookup must not silently point to a crop or stale page.
+ failPage=true;await click({kdOffer:offerId,kdPage:'3'});
+ assert.equal(el('kd-preview-original').hidden,true);assert.equal(el('kd-preview-original').href,undefined);
+ el('kd-preview-close').onclick();failPage=false;
+ await click({kdOffer:offerId,kdPage:'3'});
+ assert.equal(el('kd-preview-original').href,pageImage.replace('page_0','page_2'));
  el('kd-preview-close').onclick();
  await click({kdTranslate:offerId});
  assert.equal(el('kd-preview-translation').textContent,'С картой Lidl Plus');assert.equal(el('kd-preview-source').textContent,'Mit Lidl Plus');
@@ -68,6 +75,6 @@ test('catalog UI opens offer photo, exact original page and on-demand Russian co
  // A late translation response cannot overwrite a subsequently opened image.
  let release;delay=new Promise(r=>release=r);
  const pending=click({kdTranslate:offerId});el('kd-preview-close').onclick();
- await click({kdZoom:image},{alt:'Pringles'});
+ await click({kdZoom:image,kdPreviewOffer:offerId},{alt:'Pringles'});
  release();await pending;assert.equal(el('kd-preview-image').src,image);assert.equal(el('kd-preview-translation').textContent,'');
 });

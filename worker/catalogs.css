@@ -12,7 +12,8 @@
 .kd-preview-head h2{margin:0;min-width:0;overflow-wrap:anywhere;font-size:19px}
 .kd-preview-head button{flex-shrink:0}
 .kd-preview-toolbar{display:flex;gap:12px;align-items:center;margin-top:10px;flex-wrap:wrap}
-.kd-preview-toolbar:has(>[hidden]:first-child):has(>[hidden]:last-child){margin-top:0}
+.kd-preview-toolbar:has(>button[hidden]):has(>a[hidden]):has(>span:empty){margin-top:0}
+#kd-preview-original-status:empty{display:none}
 .kd-preview-status:empty{display:none}
 .kd-preview-scroller{max-height:calc(94dvh - 125px);overflow:auto;background:#f3f5f3;border-radius:8px;margin-top:10px;text-align:center;overscroll-behavior:contain}
 .kd-preview-scroller img{display:block;width:auto;height:auto;max-width:100%;max-height:calc(94dvh - 145px);margin:0 auto}
