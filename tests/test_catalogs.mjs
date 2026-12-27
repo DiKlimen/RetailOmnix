@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {createCatalogHandler,normalizeShelf,normalizeCatalog,validGTIN} from '../worker/catalogs.mjs';
+import {createCatalogHandler,normalizeShelf,normalizeCatalog,normalizePageImages,translationParts,splitTranslation,validGTIN} from '../worker/catalogs.mjs';
 import Model from '../worker/catalogs-ui.js';
 const ORIGIN='https://test.invalid', region='49.45,11.08';
 const ids=['2c124094-6f42-4e80-a26b-f37637cf2abf','9cc0c09e-1fbd-497a-87ef-fd54bf2cf2c8'];
@@ -14,14 +14,19 @@ const shelf={contents:[brood(),brood(ids[1],'Lidl'),{content:{type:'OFFER'}}],pa
 const deal=(type,min,extra={})=>({type,min,max:min,currencyCode:'EUR',frequency:'ONCE',conditions:[],...extra});
 const prod=(name='Crunchips',brand='Lorenz',description='Paprika 150-g-Packg.')=>({name,brandName:brand,description:[{paragraph:description}],categoryPaths:[{name:'Lebensmittel und Getränke'}],images:[{url:photo}]});
 const offer=(id=oid,brochure=ids[0],extra={})=>({content:{id,parentContent:{id:brochure,page:{area:{topLeft:{x:0.1,y:.3},bottomRight:{x:.5,y:.6}}}},image:photo,products:[prod()],deals:[deal('SALES_PRICE',.88),deal('REGULAR_PRICE',1.99),deal('SPECIAL_PRICE',.75,{conditions:[{loyaltyProgram:{name:'XTRA',isCard:true}}]}),deal('SALES_PRICE',3,{conditions:[{other:'4 für'}]})],publicationProfiles:[{validity:{startDate:start,endDate:end}}],...extra}});
-const pages=(id=ids[0],override={})=>({contents:[{number:0,offers:[offer(oid,id,override)]},{number:1,offers:[offer(oid,id,override),offer(oid2,id,{products:[prod('Joghurt','Test','200 g'),prod('Drink','Test','250 ml')]})]}]});
+const high='https://content-media.bonial.biz/abcd/zoomlarge_page_0.jpg?impolicy=zoomlarge';
+const low='https://content-media.bonial.biz/abcd/zoomlarge_page_0.jpg?impolicy=previews';
+const high2='https://content-media.bonial.biz/abcd/zoomlarge_page_1.jpg?impolicy=zoomlarge';
+const images=[{size:'75x96',url:low},{size:'2800x2800',url:high},{size:'9000x9000',url:'https://evil.invalid/page.jpg'}];
+const pages=(id=ids[0],override={})=>({contents:[{number:0,images,offers:[offer(oid,id,override)]},{number:1,images:[{size:'2800x2800',url:high2}],offers:[offer(oid,id,override),offer(oid2,id,{products:[prod('Joghurt','Test','200 g'),prod('Drink','Test','250 ml')]})]}]});
 const response=(body,status=200,headers={})=>new Response(JSON.stringify(body),{status,headers:{'content-type':'application/json',...headers}});
-function harness(){const sql=new DatabaseSync(':memory:');let now=Date.parse('2026-12-27T11:00:00Z'),mode='ok',changed=false;const calls=[];
+function harness(){const sql=new DatabaseSync(':memory:');let now=Date.parse('2026-12-27T11:00:00Z'),mode='ok',changed=false,aiMode='ok';const calls=[],aiCalls=[];
  const prep=(code,args=[])=>({bind(...v){return prep(code,v);},async first(){return sql.prepare(code).get(...args)||null;},async all(){return {results:sql.prepare(code).all(...args)};},async run(){return {meta:sql.prepare(code).run(...args)};},execute(){return /^\s*(SELECT|WITH)/i.test(code)?{results:sql.prepare(code).all(...args)}:{meta:sql.prepare(code).run(...args)};}});
  const DB={prepare:prep,async batch(stmts){sql.exec('BEGIN');try{const r=stmts.map(s=>s.execute());sql.exec('COMMIT');return r;}catch(e){sql.exec('ROLLBACK');throw e;}}};
  const handler=createCatalogHandler({now:()=>now,fetcher:async(url,opts)=>{calls.push(url);assert.equal(opts.method,'GET');assert.equal(opts.redirect,'manual');assert.equal(opts.headers.Authorization,undefined);if(mode!=='ok')return response({},+mode,{'retry-after':'60'});if(url.includes('/api/shelf'))return response(shelf);if(url.includes('openfoodfacts'))return response({products:[{code:gtin,product_name:'Crunchips Paprika',brands:'Lorenz',quantity:'150 g'}]});const b=ids.find(i=>url.includes(i));assert.ok(b);return response(pages(b,changed?{deals:[deal('SALES_PRICE',.99)]}:{}));}});
- const call=async(route,params={},body,init={})=>{const url=new URL('/api/catalogs/'+route+'?'+new URLSearchParams(params),ORIGIN);const req=new Request(url,{method:body===undefined?'GET':'POST',headers:{origin:ORIGIN,'content-type':'application/json'},body:body===undefined?undefined:JSON.stringify(body),...init});const res=await handler.handle(req,{DB},url,response);return {status:res.status,data:await res.json()};};
- const tick=()=>{now+=4000;};return{sql,call,calls,tick,advance:n=>now+=n,mode:v=>mode=v,changed:()=>changed=true,scheduled:()=>handler.scheduled({DB})};}
+ const AI={async run(model,input){aiCalls.push({model,input});if(aiMode==='error')throw Error('private upstream error');return aiMode==='malformed'?{}:{translated_text:'Перевод условий'};}};
+ const call=async(route,params={},body,init={})=>{const url=new URL('/api/catalogs/'+route+'?'+new URLSearchParams(params),ORIGIN);const req=new Request(url,{method:body===undefined?'GET':'POST',headers:{origin:ORIGIN,'content-type':'application/json'},body:body===undefined?undefined:JSON.stringify(body),...init});const res=await handler.handle(req,{DB,...(aiMode==='missing'?{}:{AI})},url,response);return {status:res.status,data:await res.json()};};
+ const tick=()=>{now+=4000;};return{sql,call,calls,aiCalls,aiMode:v=>aiMode=v,tick,advance:n=>now+=n,mode:v=>mode=v,changed:()=>changed=true,scheduled:()=>handler.scheduled({DB})};}
 const discover=h=>h.call('discover',{}, {lat:49.45,lng:11.08});
 const sync=async(h,id=ids[0])=>{h.tick();return h.call('sync',{}, {region,id});};
 test('KaufDA normalizer preserves variants, prices, loyalty, multiple buys and duplicate page occurrences',()=>{const meta=normalizeShelf(shelf)[0];assert.equal(meta.start,'2026-12-27T23:00:00.000Z');assert.equal(meta.pages,2);const list=normalizeCatalog(pages(),meta);assert.equal(list.length,2);const item=list.find(o=>o.id===oid);assert.deepEqual(item.pages,[1,2]);assert.equal(item.deals[2].conditions[0].loyalty,'XTRA');assert.equal(Model.price(item,'SALES_PRICE'),88);assert.equal(Model.discount(item),56);assert.equal(item.deals[3].min,300);assert.equal(list.find(o=>o.id===oid2).products.length,2);assert.equal(item.products[0].gtin,null);assert.throws(()=>normalizeCatalog({contents:[{number:0,offers:[]}]},meta));assert.throws(()=>normalizeCatalog(pages(ids[1]),meta));assert.equal(normalizeShelf({contents:[brood(),{content:{type:'AD'}}]}).length,1);});
@@ -31,3 +36,63 @@ test('REWE CSV candidates, batch coverage, OFF search and confirmed cross-retail
 test('automation requires opt-in and one import; upstream denial pauses without losing data',async()=>{const h=harness();assert.equal((await h.call('auto',{}, {enabled:true,region,retailers:['Kaufland']})).data.error,'catalog_sync_first');await discover(h);await sync(h);assert.equal((await h.call('auto',{}, {enabled:true,region,retailers:['Lidl']})).status,200);h.tick();assert.equal((await h.scheduled()).status,'ok');assert.equal((await h.call('list',{region})).data.rows.filter(r=>r.snapshot).length,2);h.advance(86400001);h.mode('429');assert.equal((await h.scheduled()).reason,'catalog_rate_limited');assert.equal((await h.call('status')).data.enabled,false);assert.equal((await h.call('list',{region})).data.rows.filter(r=>r.snapshot).length,2);assert.equal((await h.scheduled()).reason,'disabled');h.sql.close();});
 test('foreign origin, arbitrary URLs, invalid coordinates and snapshot IDs are rejected',async()=>{const h=harness();assert.equal((await h.call('discover',{}, {lat:49.45,lng:11.08},{headers:{origin:'https://evil.invalid','content-type':'application/json'}})).status,403);assert.equal((await h.call('discover',{}, {lat:0,lng:0})).status,400);assert.equal((await h.call('sync',{}, {region,id:'https://evil.invalid'})).status,400);assert.equal((await h.call('offers',{snapshot:'bad'})).status,400);assert.equal(h.calls.length,0);h.sql.close();});
 test('CSV parser supports quoted fields, decimal commas, semicolons and preserves code strings',()=>{const result=Model.parseCSV('\uFEFFname,brand,ean,grammage\r\n"A, B",Lorenz,04018077004377,"150g, pack"\r\n');assert.deepEqual(result,[{name:'A, B',brand:'Lorenz',ean:'04018077004377',quantity:'150g, pack'}]);assert.equal(Model.parseCSV('name;brand;ean;grammage\nA;B;00123456;1 kg')[0].ean,'00123456');assert.throws(()=>Model.parseCSV('name,code\nA,123'));assert.ok(Model.candidateScore({brand:'Lorenz',name:'Crunchips',description:'150-g-Packg.'},{brand:'Lorenz',name:'Crunchips Paprika',quantity:'150 g'})>Model.candidateScore({brand:'Lorenz',name:'Crunchips',description:'150-g-Packg.'},{brand:'Lorenz',name:'Crunchips Paprika',quantity:'200 g'}));});
+
+test('full-page image chooses highest real resolution and never accepts arbitrary origin',()=>{
+ const meta=normalizeShelf(shelf)[0];
+ assert.deepEqual(normalizePageImages(pages(),meta),[high,high2]);
+ assert.deepEqual(normalizePageImages({contents:[{number:0,images:[{size:'2800x2800',url:'https://evil.invalid/x'}]},{number:1}]},meta),[null,null]);
+ assert.throws(()=>normalizePageImages({contents:[{number:0},{number:0}]},meta));
+ assert.match(Model.img(photo,'Test " offer'),/data-kd-zoom=/);
+ assert.match(Model.img(photo,'Test " offer'),/&quot;/);
+ assert.equal(Model.img('https://evil.invalid/a','test'),'');
+});
+test('page previews are saved with snapshots and old catalogs backfill once without replacing offers',async()=>{
+ const h=harness();await discover(h);const snap=(await sync(h)).data.snapshot;
+ const body={snapshot:snap,offer:oid,page:1};
+ const before=h.calls.length;
+ assert.deepEqual((await h.call('page',{},body)).data,{page:1,image:high});
+ assert.deepEqual((await h.call('page',{}, {...body,page:2})).data,{page:2,image:high2});
+ assert.equal(h.calls.length,before);
+ assert.equal((await h.call('page',{}, {...body,offer:oid2,page:1})).status,400);
+ h.sql.exec('DELETE FROM kd_page_assets_v1');h.tick();
+ assert.deepEqual((await h.call('page',{},body)).data,{page:1,image:high});
+ assert.equal(h.calls.length,before+1);
+ assert.equal((await h.call('page',{}, {...body,page:2})).data.image,high2);
+ assert.equal(h.calls.length,before+1);
+ assert.equal((await h.call('snapshots',{region,id:ids[0]})).data.rows.length,1);
+ h.sql.exec('DELETE FROM kd_page_assets_v1');h.tick();h.changed();
+ assert.equal((await h.call('page',{},body)).data.error,'catalog_page_changed');
+ assert.equal(h.sql.prepare('SELECT COUNT(*) AS n FROM kd_page_assets_v1').get().n,0);
+ assert.equal((await h.call('offers',{snapshot:snap})).data.rows[0].deals[0].min,88);
+ h.sql.close();
+});
+test('translation sends only known catalog text to configured model; result is cached and original remains intact',async()=>{
+ const h=harness();await discover(h);const snap=(await sync(h)).data.snapshot;
+ const before=h.calls.length;
+ const body={snapshot:snap,offer:oid,text:'PRIVATE RECEIPT DATA',target:'en'};
+ let r=await h.call('translate',{},body);
+ assert.equal(r.status,200);assert.equal(r.data.cached,false);assert.equal(r.data.translation,'Перевод условий');
+ assert.match(r.data.original,/4 für/);assert.match(r.data.original,/XTRA/);assert.match(r.data.original,/Paprika/);
+ assert.equal(h.aiCalls.length,1);assert.equal(h.aiCalls[0].model,'@cf/meta/m2m100-1.2b');
+ assert.deepEqual(h.aiCalls[0].input,{text:r.data.original,source_lang:'de',target_lang:'ru'});
+ assert.doesNotMatch(h.aiCalls[0].input.text,/PRIVATE RECEIPT/);
+ h.aiMode('missing');r=await h.call('translate',{},body);assert.equal(r.data.cached,true);assert.equal(h.aiCalls.length,1);
+ assert.equal(h.calls.length,before);
+ assert.equal((await h.call('translate',{}, {...body,offer:oid2})).data.error,'catalog_translation_unavailable');
+ assert.equal((await h.call('translate',{},body,{headers:{origin:'https://evil.invalid','content-type':'application/json'}})).status,403);
+ assert.equal((await h.call('translate',{}, {...body,offer:'arbitrary'})).status,400);
+ h.aiMode('malformed');assert.equal((await h.call('translate',{}, {...body,offer:oid2})).data.error,'catalog_translation_unavailable');
+ assert.equal(h.sql.prepare('SELECT count(*) AS n FROM kd_translations_v1').get().n,1);
+ h.aiMode('ok');h.sql.prepare('UPDATE kd_translation_quota_v1 SET used=80').run();
+ assert.equal((await h.call('translate',{}, {...body,offer:oid2})).data.error,'catalog_translation_limit');
+ assert.equal((await h.call('translate',{},body)).data.cached,true);h.advance(86400000);
+ assert.equal((await h.call('translate',{}, {...body,offer:oid2})).status,200);
+ h.sql.close();
+});
+test('long translations are split without dropping text; oversize inputs fail visibly',()=>{
+ const parts=translationParts(normalizeCatalog(pages(),normalizeShelf(shelf)[0])[0]);
+ assert.ok(parts.some(x=>x==='4 für'));
+ const chunks=splitTranslation(['a'.repeat(1000),'b'.repeat(2000),'c'.repeat(1000)]);
+ assert.ok(chunks.every(x=>x.length<=1100));assert.equal(chunks.join('').replace(/\n/g,'').length,4000);
+ assert.throws(()=>splitTranslation(['x'.repeat(6001)]));
+});

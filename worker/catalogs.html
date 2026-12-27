@@ -20,4 +20,15 @@
   <div class="panel kd-detail-section" id="kd-match" hidden><div class="section-head"><div><h2 id="kd-match-title"></h2><p id="kd-match-info" class="muted"></p></div><button id="kd-match-close" class="secondary">Закрыть</button></div><p class="kd-note">Сверь название, вес, вкус и упаковку. Не подтверждай код, если каталог объединяет несколько вариантов, а принадлежность кода неясна.</p><div class="kd-filterbar"><input id="kd-ean" inputmode="numeric" placeholder="EAN/GTIN с упаковки" aria-label="Штрихкод"><button id="kd-ean-confirm" class="primary">Подтвердить EAN</button><button id="kd-off-search" class="secondary">Искать в Open Food Facts</button></div><div id="kd-match-result"></div></div>
   <div class="panel kd-detail-section" id="kd-compare" hidden><div class="section-head"><h2>Сравнение по штрихкоду</h2><button id="kd-compare-close" class="secondary">Закрыть</button></div><div id="kd-compare-result"></div></div>
  </div>
+ <dialog id="kd-preview" class="kd-preview" aria-labelledby="kd-preview-title">
+  <header class="kd-preview-head"><h2 id="kd-preview-title"></h2><button id="kd-preview-close" class="secondary" type="button" autofocus>Закрыть ×</button></header>
+  <div class="kd-preview-toolbar"><button id="kd-preview-zoom" class="secondary" type="button" hidden>Увеличить</button><a id="kd-preview-original" target="_blank" rel="noopener noreferrer" hidden>Открыть оригинал ↗</a></div>
+  <p id="kd-preview-status" role="status" class="muted"></p>
+  <div id="kd-preview-scroller" class="kd-preview-scroller" hidden><img id="kd-preview-image" alt="" referrerpolicy="no-referrer" hidden></div>
+  <section id="kd-preview-text" hidden>
+   <div id="kd-preview-translation" class="kd-translation-text" lang="ru"></div>
+   <p class="kd-note">Машинный перевод текста, полученного из каталога. Цены не пересчитываются. Мелкий текст, присутствующий только на изображении, может отсутствовать — сверь условия на оригинальной странице.</p>
+   <details id="kd-preview-text-details"><summary>Немецкий оригинал</summary><div id="kd-preview-source" class="kd-translation-source" lang="de"></div></details>
+  </section>
+ </dialog>
 </section>
