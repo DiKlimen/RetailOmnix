@@ -29,11 +29,11 @@
     $("edeka-sync").disabled=busy||!!cfg.blocked_reason;
     $("edeka-auto").disabled=busy||!!cfg.blocked_reason||(!cfg.auto_enabled&&(cfg.last_result?.status!=="done"||cfg.last_result?.source!=="manual"));
     $("edeka-auto").textContent=cfg.auto_enabled?"Выключить автозагрузку":"Включить автозагрузку";
-    $("edeka-disconnect").disabled=busy;
+    $("edeka-disconnect").disabled=busy;$("edeka-diagnostic").disabled=busy;
     if(cfg.last_result){const r=cfg.last_result;$("edeka-last").textContent=r.status==="done"?"Последняя загрузка: "+r.loaded+" новых, "+r.skipped+" уже в базе."+(r.more_possible?" Возможны ещё чеки.":""):(messages[r.reason]||"Загрузка остановлена.")}else $("edeka-last").textContent="";
     if(!cfg.connected&&cfg.key_configured){const sel=$("edeka-account"),prev=sel.value;const accounts=await RetailCloud.accounts();sel.replaceChildren(...accounts.map(a=>new Option(a.label,a.id)));if(accounts.some(a=>a.id===prev))sel.value=prev;}
   }
-  async function run(fn){if(busy)return;busy=true;for(const id of ["edeka-start","edeka-finish","edeka-sync","edeka-auto","edeka-disconnect"])$(id).disabled=true;
+  async function run(fn){if(busy)return;busy=true;for(const id of ["edeka-start","edeka-finish","edeka-sync","edeka-auto","edeka-disconnect","edeka-diagnostic"])$(id).disabled=true;
     let error="";try{await fn();}catch(e){error=e.message;}finally{busy=false;$("edeka-finish").disabled=false;try{await status();}catch(e){error=error||e.message;}if(error)$("edeka-last").textContent=error;}}
   $("edeka-start").onclick=()=>run(async()=>{
     const r=await req("start",{account:$("edeka-account").value,device_id:$("edeka-device").value.trim(),consent:$("edeka-consent").checked});
@@ -43,6 +43,10 @@
   $("edeka-finish").onclick=()=>run(async()=>{
     const cb=$("edeka-callback").value;$("edeka-callback").value="";
     await req("finish",{callback:cb});$("edeka-login").hidden=true;$("edeka-device").value="";$("edeka-consent").checked=false;
+  });
+  $("edeka-diagnostic").onclick=()=>run(async()=>{
+    const r=await req("diagnostic",{}),out=$("edeka-diagnostic-result");
+    out.textContent=(r.cached?"Сохранённая проверка: ":"Проверка из Cloudflare: ")+(r.status===null?"нет HTTP-ответа":"HTTP "+r.status)+", сервер: "+r.server+", тип: "+r.content_type+", challenge: "+(r.challenge?"да":"нет")+(r.metadata_matches===null?"":", OAuth metadata: "+(r.metadata_matches?"совпадает":"не совпадает"))+". Только публичные данные; вход и регистрация не выполнялись.";
   });
   $("edeka-sync").onclick=()=>run(async()=>{await req("sync",{});window.dispatchEvent(new Event("retailomnix:receipts-updated"));});
   $("edeka-auto").onclick=()=>run(async()=>{await req("auto",{enabled:!cfg.auto_enabled});});

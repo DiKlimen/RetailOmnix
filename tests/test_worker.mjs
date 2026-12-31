@@ -43,6 +43,7 @@ test("unauthenticated requests are denied before any database operation", async 
     assert.deepEqual(await res.json(),{error:"access_required"});
   }
   assert.equal((await call("/api/receipts", env, "POST", {})).status,403);
+  assert.equal((await call("/api/edeka/diagnostic", env, "POST", {})).status,403);
 });
 test("cloud UI uses shared assets, same-origin API and no destructive controls", async () => {
   const res = await call("/");
@@ -51,11 +52,12 @@ test("cloud UI uses shared assets, same-origin API and no destructive controls",
   assert.match(res.headers.get("content-security-policy"),/connect-src 'self'/);
   assert.equal(res.headers.get("cache-control"),"no-store");
   const html = await res.text();
-  assert.match(html,/Облачная база · v0\.7\.0/);
+  assert.match(html,/Облачная база · v0\.7\.1/);
   assert.match(html,/cloud\.js\?v=/);
   assert.match(html,/lidl-ui\.js\?v=/);
   assert.match(html,/Подключение Lidl Plus/);
   assert.match(html,/Подключение EDEKA/);
+  assert.match(html,/id="edeka-diagnostic"/);
   assert.match(html,/Автоматическая загрузка/);
   assert.match(html,/id="lidl-auto"/);
   for(const id of ["lidl-account","lidl-add","lidl-rename","lidl-sync-all","budget-account","import-account","account-breakdown-table"])assert.match(html,new RegExp('id="'+id+'"'));

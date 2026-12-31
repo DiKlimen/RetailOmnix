@@ -75,3 +75,33 @@ test("Registration access denial is not retried and prevents a new device regist
   assert.equal(a.calls.length,2);
   a.env.sql.close();
 });
+test("Public Cloudflare diagnostic is authenticated by Worker route, same-origin POST, no codes or registration, cached cooldown, sanitized output",async()=>{
+  const env=fixture(),calls=[];let t=Date.now();
+  const h=createEdekaHandler({now:()=>t,fetcher:async(url,opts)=>{
+    calls.push({url,opts});
+    assert.equal(url,"https://login.edeka/auth/realms/b2c/.well-known/openid-configuration");
+    assert.equal(opts.method,"GET");assert.equal(opts.redirect,"manual");
+    assert.deepEqual(opts.headers,{Accept:"application/json"});assert.equal(opts.body,undefined);
+    return new Response("PRIVATE BODY", {status:403,headers:{server:"cloudflare","cf-mitigated":"challenge","content-type":"text/html","set-cookie":"PRIVATE COOKIE"}});
+  }});
+  async function call(origin=ORIGIN){const url=new URL("/api/edeka/diagnostic",ORIGIN);return h.handle(new Request(url,{method:"POST",headers:{origin,"content-type":"application/json"},body:"{}"}),env,url,response);}
+  assert.equal((await call("https://other.invalid")).status,403);assert.equal(calls.length,0);
+  const a=await (await call()).json();assert.equal(a.status,403);assert.equal(a.server,"cloudflare");assert.equal(a.challenge,true);assert.equal(a.content_type,"html");assert.equal(a.metadata_matches,null);assert.ok(!JSON.stringify(a).includes("PRIVATE"));
+  assert.equal((await (await call()).json()).cached,true);assert.equal(calls.length,1);
+  t+=900001;assert.equal((await (await call()).json()).status,403);assert.equal(calls.length,2);
+  assert.equal(env.sql.prepare("SELECT COUNT(*) AS n FROM edeka_registration_v1").get().n,0);
+  assert.equal(env.sql.prepare("SELECT COUNT(*) AS n FROM edeka_pending_v1").get().n,0);
+  env.sql.close();
+});
+test("Successful public OIDC discovery is validated without returning metadata or account data",async()=>{
+  const env=fixture();
+  const h=createEdekaHandler({fetcher:async()=>response({
+    issuer:"https://login.edeka/auth/realms/b2c",
+    token_endpoint:"https://login.edeka/auth/realms/b2c/protocol/openid-connect/token",
+    authorization_endpoint:"https://login.edeka/auth/realms/b2c/protocol/openid-connect/auth",
+    test:"NOT EXPOSED"
+  })});
+  const url=new URL("/api/edeka/diagnostic",ORIGIN);
+  const a=await (await h.handle(new Request(url,{method:"POST",headers:{origin:ORIGIN,"content-type":"application/json"},body:"{}"}),env,url,response)).json();
+  assert.equal(a.status,200);assert.equal(a.metadata_matches,true);assert.ok(!JSON.stringify(a).includes("NOT EXPOSED"));env.sql.close();
+});

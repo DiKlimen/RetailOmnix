@@ -3,6 +3,7 @@ import { listAccounts, findAccount, validAccount } from "./accounts.mjs";
 import { soapRequest, soapResponse, one, val, receiptList, receiptDetail } from "./edeka-xml.mjs";
 
 const OIDC="https://login.edeka/auth/realms/b2c/protocol/openid-connect/", SOAP="https://www.myvaluephone.com/vpserver/ws/mobile/";
+const DISCOVERY="https://login.edeka/auth/realms/b2c/.well-known/openid-configuration";
 const CLIENT="edeka-app", REDIRECT="edeka://main/auth/redirect", APP="OVERALLKBP", VERSION="5.10.1", PLATFORM="37", SDK="6.93.0";
 const CTX={countryAlpha2:"DE",languageAlpha2:"de"};
 const OPERATIONS={
@@ -20,7 +21,8 @@ const schemas=[
   "CREATE TABLE IF NOT EXISTS edeka_connection_v1(id INTEGER PRIMARY KEY CHECK(id=1),account_id TEXT NOT NULL,sealed_credentials TEXT NOT NULL,auto_enabled INTEGER NOT NULL DEFAULT 0,last_sync_at INTEGER,last_result TEXT,blocked_reason TEXT,cooldown_until INTEGER NOT NULL DEFAULT 0)",
   "CREATE TABLE IF NOT EXISTS edeka_pending_v1(id INTEGER PRIMARY KEY CHECK(id=1),state_hash TEXT NOT NULL,sealed_data TEXT NOT NULL,expires_at INTEGER NOT NULL)",
   "CREATE TABLE IF NOT EXISTS edeka_lease_v1(id INTEGER PRIMARY KEY CHECK(id=1),owner TEXT NOT NULL,expires_at INTEGER NOT NULL)",
-  "CREATE TABLE IF NOT EXISTS edeka_registration_v1(device_hash TEXT PRIMARY KEY,attempted_at INTEGER NOT NULL,outcome TEXT NOT NULL)"
+  "CREATE TABLE IF NOT EXISTS edeka_registration_v1(device_hash TEXT PRIMARY KEY,attempted_at INTEGER NOT NULL,outcome TEXT NOT NULL)",
+  "CREATE TABLE IF NOT EXISTS edeka_diagnostic_v1(id INTEGER PRIMARY KEY CHECK(id=1),checked_at INTEGER NOT NULL,result TEXT NOT NULL)"
 ];
 const init=async db=>db.batch(schemas.map(s=>db.prepare(s)));
 const conn=db=>db.prepare("SELECT * FROM edeka_connection_v1 WHERE id=1").first();
@@ -36,6 +38,33 @@ function pair(node){const username=val(node,"username"),password=val(node,"passw
 function delaySeconds(header,now){const n=Number(header),at=Date.parse(header||"");return Math.max(60,Math.min(86400,header&&Number.isFinite(n)?Math.ceil(n):Number.isFinite(at)?Math.ceil((at-now)/1000):3600));}
 export function createEdekaHandler({fetcher=(...args)=>fetch(...args),now=()=>Date.now(),sleep=ms=>new Promise(r=>setTimeout(r,ms))}={}){
   async function lease(db,fn){const owner=rand(16),t=now();const r=await db.prepare("INSERT INTO edeka_lease_v1(id,owner,expires_at) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET owner=excluded.owner,expires_at=excluded.expires_at WHERE edeka_lease_v1.expires_at<=?").bind(owner,t+300000,t).run();if(r.meta?.changes!==1)throw new Problem("edeka_busy");try{return await fn();}finally{try{await db.prepare("DELETE FROM edeka_lease_v1 WHERE id=1 AND owner=?").bind(owner).run();}catch{}}}
+  // Public OIDC metadata only. No account data, OAuth code, tokens, registration or redirects.
+  // Reserve the cooldown before fetching so failed requests cannot be repeated immediately.
+  async function diagnostic(db){
+    const t=now();
+    const cached=await db.prepare("SELECT checked_at,result FROM edeka_diagnostic_v1 WHERE id=1").first();
+    if(cached&&t-cached.checked_at<900000){
+      try{return {...JSON.parse(cached.result),cached:true};}catch{throw new Problem("edeka_busy");}
+    }
+    await db.prepare("INSERT INTO edeka_diagnostic_v1(id,checked_at,result) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET checked_at=excluded.checked_at,result=excluded.result").bind(t,JSON.stringify({checked_at:t,status:null,error:"pending"})).run();
+    const result={checked_at:t,status:null,server:"unknown",challenge:false,content_type:"unknown",metadata_matches:null};
+    try{
+      const response=await fetcher(DISCOVERY,{method:"GET",headers:{Accept:"application/json"},redirect:"manual",signal:AbortSignal.timeout(15000)});
+      result.status=response.status;
+      if(response.headers.get("server")?.toLowerCase().includes("cloudflare"))result.server="cloudflare";
+      result.challenge=response.headers.get("cf-mitigated")?.toLowerCase()==="challenge";
+      const type=response.headers.get("content-type")?.toLowerCase()||"";
+      result.content_type=type.includes("json")?"json":type.includes("html")?"html":type.includes("text/plain")?"text":type.includes("xml")?"xml":"other";
+      if(response.ok&&result.content_type==="json"){
+        try{
+          const metadata=JSON.parse(await boundedText(response,65536));
+          result.metadata_matches=metadata.issuer==="https://login.edeka/auth/realms/b2c"&&metadata.token_endpoint===OIDC+"token"&&metadata.authorization_endpoint===OIDC+"auth";
+        }catch{result.metadata_matches=false;}
+      }else{try{await response.body?.cancel();}catch{}}
+    }catch{result.error="network_error";}
+    await db.prepare("UPDATE edeka_diagnostic_v1 SET result=? WHERE id=1 AND checked_at=?").bind(JSON.stringify(result),t).run();
+    return result;
+  }
   async function upstream(url,options,limit=MAX_RECEIPT_BYTES){
     try{
       const response=await fetcher(url,{...options,redirect:"manual",signal:AbortSignal.timeout(20000)});
@@ -146,6 +175,7 @@ export function createEdekaHandler({fetcher=(...args)=>fetch(...args),now=()=>Da
       if(!/^application\/json(?:\s*;|$)/i.test(request.headers.get("content-type")||""))return json({error:"invalid_receipt"},415);
       let input;try{input=JSON.parse(await boundedText(request,16384));if(!input||typeof input!=="object"||Array.isArray(input))throw Error();}catch{return json({error:"edeka_invalid_input"},400);}
       return await lease(env.DB,async()=>{
+        if(path==="diagnostic")return json(await diagnostic(env.DB));
         if(path==="disconnect"){await env.DB.batch([env.DB.prepare("DELETE FROM edeka_connection_v1 WHERE id=1"),env.DB.prepare("DELETE FROM edeka_pending_v1 WHERE id=1")]);return json({connected:false});}
         if(!key)throw new Problem("edeka_key_missing");
         if(path==="start")return json(await start(env.DB,key,input));
