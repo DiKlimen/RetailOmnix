@@ -30,7 +30,7 @@ globalThis.RetailCloud = (() => {
     const all = [];
     let cursor = "";
     do {
-      const { receipts, owners, next } = await request("/api/receipts?" + new URLSearchParams({ after:cursor }));
+      const { receipts, owners, next } = await request("/api/receipts?" + new URLSearchParams({ after:cursor, scope:"all" }));
       if (!Array.isArray(receipts) || (next !== null && (typeof next !== "string" || !next || next === cursor)))
         throw Error("Неожиданный формат ответа облачной базы.");
       if(owners!==undefined&&(!Array.isArray(owners)||owners.length!==receipts.length))throw Error("Неожиданный формат владельцев чеков.");
@@ -64,3 +64,4 @@ globalThis.RetailCloud = (() => {
   async function accounts(){return (await request("/api/lidl/accounts")).accounts;}
   return { records, putRecords, invalidate, accounts };
 })();
+

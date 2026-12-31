@@ -3,9 +3,9 @@ import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 const read = p => readFile(new URL(p, import.meta.url), "utf8");
-const [html0, css, engine, app, cloud, lidlUI, offersUI, offersModel, offersCSS, catalogsUI, catalogsCSS, catalogsHTML] = await Promise.all([
+const [html0, css, engine, app, cloud, lidlUI, offersUI, offersModel, offersCSS, catalogsUI, catalogsCSS, catalogsHTML, edekaUI] = await Promise.all([
   read("../docs/index.html"), read("../docs/style.css"), read("../docs/engine.js"),
-  read("../docs/app.js"), read("./cloud.js"), read("./lidl-ui.js"), read("./offers-ui.js"), read("./offers-model.js"), read("./offers.css"), read("./catalogs-ui.js"), read("./catalogs.css"), read("./catalogs.html")
+  read("../docs/app.js"), read("./cloud.js"), read("./lidl-ui.js"), read("./offers-ui.js"), read("./offers-model.js"), read("./offers.css"), read("./catalogs-ui.js"), read("./catalogs.css"), read("./catalogs.html"), read("./edeka-ui.js")
 ]);
 const key = s => createHash("sha256").update(s).digest("hex").slice(0,12);
 function replaceOnce(s, a, b) {
@@ -15,8 +15,8 @@ function replaceOnce(s, a, b) {
 let html = replaceOnce(html0, "connect-src 'none'", "connect-src 'self'");
 html = replaceOnce(html, "img-src 'self' data:;", "img-src 'self' data: https://static-coupons.lidlplus.com https://content-media.bonial.biz;");
 html = replaceOnce(html, '</head>', `<link rel="stylesheet" href="./offers.css?v=${key(offersCSS)}"><link rel="stylesheet" href="./catalogs.css?v=${key(catalogsCSS)}"></head>`);
-html = replaceOnce(html, `<script src="./app.js?v=${key(app)}" defer></script>`, `<script src="./cloud.js?v=${key(cloud)}" defer></script><script src="./app.js?v=${key(app)}" defer></script><script src="./lidl-ui.js?v=${key(lidlUI)}" defer></script><script src="./offers-model.js?v=${key(offersModel)}" defer></script><script src="./offers-ui.js?v=${key(offersUI)}" defer></script><script src="./catalogs-ui.js?v=${key(catalogsUI)}" defer></script>`);
-html = replaceOnce(html, "Локальная база · v0.2.3", "Облачная база · v0.6.2");
+html = replaceOnce(html, `<script src="./app.js?v=${key(app)}" defer></script>`, `<script src="./cloud.js?v=${key(cloud)}" defer></script><script src="./app.js?v=${key(app)}" defer></script><script src="./lidl-ui.js?v=${key(lidlUI)}" defer></script><script src="./edeka-ui.js?v=${key(edekaUI)}" defer></script><script src="./offers-model.js?v=${key(offersModel)}" defer></script><script src="./offers-ui.js?v=${key(offersUI)}" defer></script><script src="./catalogs-ui.js?v=${key(catalogsUI)}" defer></script>`);
+html = replaceOnce(html, "Локальная база · v0.2.3", "Облачная база · v0.7.0");
 html = replaceOnce(html, '<div class="job"><b>Новые чеки</b><p>Для загрузки из аккаунта Lidl пока используй проверенный Python-тестер v5. Затем импортируй новые файлы сюда. GitHub Pages не запускает Python.</p></div>', `<div class="job"><h2>Подключение Lidl Plus</h2>
   <div class="toolbar"><label>Аккаунт <select id="lidl-account" aria-label="Аккаунт Lidl"><option value="main">Основной</option></select></label><button id="lidl-add" class="secondary" disabled>+ Добавить аккаунт</button><button id="lidl-rename" class="text-btn" disabled>Переименовать</button></div>
   <p id="lidl-status" role="status">Проверяем подключение…</p>
@@ -27,6 +27,7 @@ html = replaceOnce(html, '<div class="job"><b>Новые чеки</b><p>Для �
   <button id="lidl-auto" class="secondary" disabled>Включить автозагрузку</button>
   <p class="muted small">Для выбранного аккаунта каждые 6 часов, даже при выключенном ПК. Проверяется первая доступная страница Lidl; до 3 новых чеков за запуск. При ошибке автоматические запросы прекращаются до ручного включения.</p></div>
   <p class="muted small">При ручной проверке — до 3 новых чеков за раз. Уже сохранённые ID пропускаются во всей семейной базе.</p></div>`);
+html = replaceOnce(html, '<div class="import-picker">', '<div class="job" id="edeka-panel"><h2>Подключение EDEKA</h2><p id="edeka-status" role="status">Проверяем подключение…</p><div id="edeka-connect-fields" hidden><label>Владелец <select id="edeka-account"></select></label><p class="muted small">Используй только идентификатор ранее созданного тестового устройства с этого ПК (не IMEI своего телефона). Получить его можно в PowerShell командой: <code>(Get-Content "$env:LOCALAPPDATA\\RetailOmnix\\EdekaTester\\registration_attempt.json" | ConvertFrom-Json).test_registration_id</code>.</p><label for="edeka-device">ID тестового устройства</label><input id="edeka-device" inputmode="numeric" maxlength="15" autocomplete="off"><label><input type="checkbox" id="edeka-consent"> Мой аккаунт, мобильная оплата не подключена. Согласен на повторную регистрацию этого тестового устройства и зашифрованное хранение ключей в Cloudflare.</label><button id="edeka-start" class="secondary" disabled>Подключить EDEKA</button><div id="edeka-login" hidden><p><a id="edeka-login-link" target="_blank" rel="noopener noreferrer">Открыть официальный вход EDEKA</a></p><p>До входа открой F12 → Network, включи Keep log. Скопируй полный edeka://main/auth/redirect из Request URL или заголовка Location, вставь только в поле ниже. Не отправляй код в чат.</p><input id="edeka-callback" type="password" autocomplete="off" spellcheck="false" aria-label="Callback URL EDEKA"><button id="edeka-finish" class="primary">Завершить подключение</button></div></div><div class="toolbar" id="edeka-controls" hidden><button id="edeka-sync" class="primary">Загрузить новые чеки</button><button id="edeka-auto" class="secondary">Включить автозагрузку</button><button id="edeka-disconnect" class="text-btn">Отключить</button></div><p id="edeka-last" class="muted small"></p><p class="muted small">Каждые 6 часов после ручной проверки. Без операций оплаты. Ключи потенциально разрешают оплату — не подключай мобильную оплату, пока активна интеграция. При отказе API или ошибке автозагрузка выключается. Названия товаров из EDEKA группируются без артикула.</p></div><div class="import-picker">');
 html = replaceOnce(html, '<button data-page="sync" class="nav">', '<button data-page="offers" class="nav"><span>%</span> Акции Lidl</button><button data-page="catalogs" class="nav"><span>▤</span> Каталоги магазинов</button><button data-page="sync" class="nav">');
 html = replaceOnce(html, '  <section id="sync" class="page" hidden>', `  <section id="offers" class="page" hidden>
     <div class="panel">
@@ -70,9 +71,11 @@ const assets = {
   "/offers.css": { body:offersCSS, type:"text/css; charset=utf-8" },
   "/offers-model.js": { body:offersModel, type:"text/javascript; charset=utf-8" },
   "/offers-ui.js": { body:offersUI, type:"text/javascript; charset=utf-8" },
+  "/edeka-ui.js": { body:edekaUI, type:"text/javascript; charset=utf-8" },
   "/lidl-ui.js": { body:lidlUI, type:"text/javascript; charset=utf-8" },
   "/app.js": { body:app, type:"text/javascript; charset=utf-8" }
 };
 await writeFile(fileURLToPath(new URL("./generated-assets.mjs", import.meta.url)),
   "// Generated from public UI sources; no personal data.\nexport default " + JSON.stringify(assets) + ";\n");
 console.log("Prepared protected Worker UI assets.");
+

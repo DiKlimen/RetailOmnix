@@ -37,7 +37,7 @@ function save(env, raw, origin = ORIGIN) {
 }
 test("unauthenticated requests are denied before any database operation", async () => {
   const env = { DB:{prepare(){ assert.fail("D1 must not be queried"); }} };
-  for (const path of ["/", "/api/health", "/api/receipts", "/api/lidl/status", "/api/lidl/auto", "/api/offers/status", "/api/catalogs/status", "/api/catalogs/page", "/api/catalogs/translate", "/api/offers/snapshot", "/api/offers/archive", "/app.js", "/cloud.js"]) {
+  for (const path of ["/", "/api/health", "/api/receipts", "/api/lidl/status", "/api/edeka/status", "/api/lidl/auto", "/api/offers/status", "/api/catalogs/status", "/api/catalogs/page", "/api/catalogs/translate", "/api/offers/snapshot", "/api/offers/archive", "/app.js", "/cloud.js"]) {
     const res = await call(path, env, "GET", {});
     assert.equal(res.status,403);
     assert.deepEqual(await res.json(),{error:"access_required"});
@@ -51,10 +51,11 @@ test("cloud UI uses shared assets, same-origin API and no destructive controls",
   assert.match(res.headers.get("content-security-policy"),/connect-src 'self'/);
   assert.equal(res.headers.get("cache-control"),"no-store");
   const html = await res.text();
-  assert.match(html,/Облачная база · v0\.6\.2/);
+  assert.match(html,/Облачная база · v0\.7\.0/);
   assert.match(html,/cloud\.js\?v=/);
   assert.match(html,/lidl-ui\.js\?v=/);
   assert.match(html,/Подключение Lidl Plus/);
+  assert.match(html,/Подключение EDEKA/);
   assert.match(html,/Автоматическая загрузка/);
   assert.match(html,/id="lidl-auto"/);
   for(const id of ["lidl-account","lidl-add","lidl-rename","lidl-sync-all","budget-account","import-account","account-breakdown-table"])assert.match(html,new RegExp('id="'+id+'"'));
@@ -140,4 +141,17 @@ test("legacy receipt is attributed to main and another account cannot overwrite 
   page=await (await call("/api/receipts",env)).json();
   assert.deepEqual(page.owners,[{id:second,label:"Second"},{id:"main",label:"First"}]);
   assert.deepEqual(page.receipts.map(x=>JSON.parse(x).totalAmount),[6,2.49]);env.sql.close();
+});
+
+test("EDEKA and Lidl receipt IDs remain separate; unified pagination and owner metadata",async()=>{
+  const env=fixtureDB();
+  assert.equal((await save(env,fixture("123"))).status,200);
+  const raw={retailer:"edeka",id:"123",date:"2026-01-03T11:00:00",totalAmount:"0.79",savedAmount:"0",store:{id:"edeka:1",name:"Test",locality:"Test",address:"Test",postalCode:"00000"},edekaLines:[{lineType:"NORMAL",leftSide:"Test",rightSide:"0,79€"}]};
+  assert.equal((await save(env,raw)).status,200);
+  assert.equal((await save(env,raw)).status,200);
+  const all=await (await call("/api/receipts?scope=all",env)).json();
+  assert.equal(all.receipts.length,2);
+  assert.equal(JSON.parse(all.receipts[0]).retailer,"edeka");
+  assert.equal((await (await call("/api/receipts",env)).json()).receipts.length,1);
+  env.sql.close();
 });

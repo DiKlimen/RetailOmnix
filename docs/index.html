@@ -3,30 +3,30 @@
 <head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>RetailOmnix — покупки и цены</title><link rel="stylesheet" href="./style.css?v=4b826221253f">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'"><meta name="referrer" content="no-referrer"><script src="./engine.js?v=31230279e139" defer></script><script src="./app.js?v=f6cd99e28838" defer></script>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'"><meta name="referrer" content="no-referrer"><script src="./engine.js?v=03c88a5630bd" defer></script><script src="./app.js?v=52e0d2d2af55" defer></script>
 </head>
 <body>
 <div id="app-view">
   <aside class="sidebar"><div class="brand"><span class="logo">R</span> RetailOmnix</div><div class="nav-label">РАБОЧЕЕ ПРОСТРАНСТВО</div>
   <nav aria-label="Разделы"><button data-page="overview" class="nav active"><span>◫</span> Обзор</button><button data-page="receipts" class="nav"><span>☷</span> Чеки</button><button data-page="products" class="nav"><span>▤</span> Товары и цены</button><button data-page="sync" class="nav"><span>↑</span> Импорт и копии</button></nav>
-  <div class="sidebar-bottom"><div class="connection"><i></i><div><b>Lidl Plus</b><small>Германия · DE</small></div></div><small>Локальная база · v0.2.3</small></div></aside>
+  <div class="sidebar-bottom"><div class="connection"><i></i><div><b>Lidl · EDEKA</b><small>Германия · DE</small></div></div><small>Локальная база · v0.2.3</small></div></aside>
   <main>
   <header><div><p class="eyebrow">ЛИЧНАЯ АНАЛИТИКА</p><h1 id="page-title">Обзор</h1></div><button id="sync-top" class="primary">↑ Импорт чеков</button></header>
   <div id="toast" role="status" hidden></div>
-  <div id="filters" class="filterbar"><label>С <input type="date" id="start"></label><label>По <input type="date" id="end"></label><button id="apply" class="secondary">Применить</button><button id="reset" class="text-btn">Всё время</button><span id="filter-note" class="muted"></span></div>
+  <div id="filters" class="filterbar"><label>Сеть <select id="retailer-filter"><option value="">Все сети</option><option value="lidl">Lidl</option><option value="edeka">EDEKA</option></select></label><label>С <input type="date" id="start"></label><label>По <input type="date" id="end"></label><button id="apply" class="secondary">Применить</button><button id="reset" class="text-btn">Всё время</button><span id="filter-note" class="muted"></span></div>
   <section id="overview" class="page">
     <div class="metrics" id="metrics"></div>
     <div class="overview-grid"><section class="panel"><div class="section-head"><div><h2>Расходы по месяцам</h2><p class="muted">Итоговые суммы чеков</p></div></div><div id="chart"></div></section>
     <section class="panel"><h2>Качество данных</h2><div id="quality"></div><button data-go="receipts" class="text-btn">Открыть чеки →</button></section></div>
     <section class="panel"><div class="section-head"><h2>Последние покупки</h2><button data-go="receipts" class="text-btn">Все чеки →</button></div><div id="recent" class="table-wrap"></div></section>
   </section>
-  <section id="receipts" class="page" hidden><div class="panel"><div class="section-head"><h2>Чеки Lidl</h2><button id="export" class="secondary">CSV ↓</button></div><div class="toolbar"><input id="receipt-search" placeholder="Поиск по магазину, адресу или дате" aria-label="Поиск чеков"><select id="receipt-store" aria-label="Фильтр по магазину"><option value="">Все магазины</option></select><select id="receipt-status" aria-label="Статус чека"><option value="">Все статусы</option><option value="ok">Проверены</option><option value="review">Требуют проверки</option></select></div><div id="receipt-table" class="table-wrap"></div><div id="receipt-pagination" class="pagination"></div></div></section>
-  <section id="products" class="page" hidden><div class="panel"><div class="section-head"><div><h2>Каталог покупок</h2><p class="muted">Артикул + название + единица измерения</p></div></div><div class="toolbar"><input id="product-search" placeholder="Название или артикул"><select id="product-sort"><option value="spent">По расходам</option><option value="name">По названию</option><option value="last">Последняя цена ↓</option><option value="receipts">По числу чеков</option></select></div><div class="table-wrap" id="product-table"></div><div id="product-pagination" class="pagination"></div><p class="muted small">Цены рассчитываются только по проверенным чекам; общие нераспределённые скидки не включаются в цену товара.</p></div></section>
+  <section id="receipts" class="page" hidden><div class="panel"><div class="section-head"><h2>Чеки покупок</h2><button id="export" class="secondary">CSV ↓</button></div><div class="toolbar"><input id="receipt-search" placeholder="Поиск по магазину, адресу или дате" aria-label="Поиск чеков"><select id="receipt-store" aria-label="Фильтр по магазину"><option value="">Все магазины</option></select><select id="receipt-status" aria-label="Статус чека"><option value="">Все статусы</option><option value="ok">Проверены</option><option value="review">Требуют проверки</option></select></div><div id="receipt-table" class="table-wrap"></div><div id="receipt-pagination" class="pagination"></div></div></section>
+  <section id="products" class="page" hidden><div class="panel"><div class="section-head"><div><h2>Каталог покупок</h2><p class="muted">Lidl: артикул и название · EDEKA: точное название</p></div></div><div class="toolbar"><input id="product-search" placeholder="Название или артикул"><select id="product-sort"><option value="spent">По расходам</option><option value="name">По названию</option><option value="last">Последняя цена ↓</option><option value="receipts">По числу чеков</option></select></div><div class="table-wrap" id="product-table"></div><div id="product-pagination" class="pagination"></div><p class="muted small">Цены рассчитываются только по проверенным чекам; общие нераспределённые скидки не включаются в цену товара.</p></div></section>
   <section id="sync" class="page" hidden>
     <div class="sync-grid">
       <section class="panel">
         <h2>Импорт чеков Lidl</h2>
-        <p class="muted">Выбери исходные JSON-файлы из папки Lidl_Data/raw или резервную копию RetailOmnix. Чеки с одинаковым ID обновляются без дубликатов.</p>
+        <p class="muted">Выбери исходные JSON-файлы Lidl или резервную копию RetailOmnix (Lidl и EDEKA). Чеки с одинаковым ID обновляются без дубликатов.</p>
         <div class="import-picker">
           <label for="files">Выбрать JSON-файлы</label><input id="files" type="file" accept=".json,application/json" multiple>
           <label for="folder">Или выбрать папку raw целиком</label><input id="folder" type="file" webkitdirectory multiple>
@@ -47,3 +47,4 @@
 </div>
 <dialog id="detail"><div class="dialog-head"><h2 id="detail-title">Детали</h2><button id="close-detail" class="secondary" aria-label="Закрыть">✕</button></div><div id="detail-body"></div></dialog>
 </body></html>
+

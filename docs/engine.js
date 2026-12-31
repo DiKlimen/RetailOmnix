@@ -132,7 +132,7 @@ const RetailEngine = (() => {
   // Previously imported records retain their raw receipt. Derive the new
   // metadata on read without clearing or rewriting the local database.
   function withStore(record){
-    return {...record,receipt:{...record.receipt,...storeFields(record.raw?.store,record.receipt)}};
+    return {...record,receipt:{...record.receipt,...(record.raw?.retailer==="edeka"?edekaStore(record.raw,record.receipt):storeFields(record.raw?.store,record.receipt))}};
   }
   function stores(receipts){
     const byId=new Map();
@@ -142,7 +142,49 @@ const RetailEngine = (() => {
     }
     return [...byId.values()].map(r=>({id:r.store_id,label:r.store_label})).sort((a,b)=>a.label.localeCompare(b.label)||a.id.localeCompare(b.id));
   }
+  function edekaStore(raw,previous={}){
+    const store=storeFields(raw.store,previous);
+    store.store_label="EDEKA · "+store.store_label.replace(/^EDEKA · /,"");
+    return store;
+  }
+  function parseEdeka(raw){
+    if(!/^[1-9]\d{0,19}$/.test(String(raw.id))||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(raw.date)||!object(raw.store)||!/^edeka:\d+$/.test(raw.store.id)||!Array.isArray(raw.edekaLines)||!raw.edekaLines.length||raw.edekaLines.length>1000)throw Error("Некорректный чек EDEKA.");
+    const total=cents(raw.totalAmount),items=[],adjustments=[],warnings=[];
+    let pending=null;
+    const monetary=s=>/^-?(?:\d{1,3}(?:\.\d{3})+|\d+)[,.]\d{2}\s*(?:€|EUR)?$/.test(s)?cents(s.replace(/\s*(?:€|EUR)$/,"")):null;
+    for(const [index,row] of raw.edekaLines.entries()){
+      const line="edeka_"+(index+1);
+      if(!object(row)||typeof row.lineType!=="string"||typeof row.leftSide!=="string"||typeof row.rightSide!=="string")throw Error("Некорректная строка EDEKA.");
+      const kind=row.lineType,name=row.leftSide.trim(),price=row.rightSide.trim();
+      if(kind==="SEPARATOR"&&!name&&!price)continue;
+      if(kind!=="NORMAL"&&kind!=="DISCOUNT"){warnings.push(line+": неизвестный тип строки.");pending=null;continue;}
+      if(!price){
+        if(!name)continue;
+        const q=/^(\d+(?:[,.]\d+)?)\s*(kg)?\s*[x×]\s*(\d+(?:[,.]\d{2})\s*(?:€|EUR))\s*(?:\/\s*kg)?$/i.exec(name);
+        if(q&&kind==="NORMAL"){if(pending)warnings.push(line+": повторная строка количества.");pending={qty:quantity(q[1]),unit:monetary(q[3]),quantity_unit:q[2]?"kg":"piece"};continue;}
+        warnings.push(line+": нераспознанная строка без цены.");pending=null;continue;
+      }
+      const amount=monetary(price);
+      if(amount===null||!name){warnings.push(line+": некорректная цена или название.");pending=null;continue;}
+      if(kind==="DISCOUNT"){adjustments.push(adjustment(line,name,amount,null,null,"unallocated","discount"));pending=null;continue;}
+      if(/^(pfandrückgabe|pfand-rückgabe|leergut|pfand)/i.test(name)&&amount<0){adjustments.push(adjustment(line,name,amount,null,null,"deposit_return","deposit_return"));pending=null;continue;}
+      if(amount<0){adjustments.push(adjustment(line,name,amount,null,null,"unallocated","other"));pending=null;continue;}
+      const qty=pending?.qty||"1",unit=pending?.unit??amount,qtyUnit=pending?.quantity_unit||"piece";
+      if(pending&&multiply(unit,qty)!==amount)warnings.push(line+": цена × количество не совпадает с суммой.");
+      const deposit=/^(pfand|leergut)/i.test(name);
+      items.push({line_id:line,art_id:null,product_key:"edeka-name:"+name,name,quantity:qty,unit_cents:unit,gross_cents:amount,tax_type:"",kind:deposit?"deposit":"product",quantity_unit:qtyUnit,discount_cents:0,net_cents:amount,net_unit_cents:unit});
+      pending=null;
+    }
+    if(pending)warnings.push("Строка количества без товара.");
+    if(!items.length)warnings.push("Не найдены товарные строки.");
+    if(adjustments.some(a=>a.attribution==="unallocated"))warnings.push("Скидки/корректировки не привязаны к товарам.");
+    const calculated=items.reduce((sum,i)=>sum+i.gross_cents,0)+adjustments.reduce((sum,a)=>sum+a.amount_cents,0),delta=calculated-total;
+    if(delta)warnings.push("Сумма строк не совпала с итогом: разница "+euro(delta)+" EUR.");
+    const receipt={retailer:"edeka",receipt_id:"edeka:"+raw.id,purchased_at:raw.date,...edekaStore(raw),total_cents:total,calculated_cents:calculated,delta_cents:delta,points:null,status:!warnings.length&&items.length?"ok":"review",warnings:JSON.stringify(warnings)};
+    return {receipt,items,adjustments,raw};
+  }
   function parse(raw){
+    if(raw?.retailer==="edeka")return parseEdeka(raw);
     if(!object(raw)||!raw.id||!["string","number"].includes(typeof raw.id)||!((Array.isArray(raw.itemsLine)&&raw.itemsLine.length)||typeof raw.htmlPrintedReceipt==="string"))throw Error("Нужен исходный подробный JSON чека.");
     const total=cents(raw.totalAmount);
     const {items,adjustments,warnings}=Array.isArray(raw.itemsLine)&&raw.itemsLine.length?parseNative(raw.itemsLine):parseHTML(raw.htmlPrintedReceipt);
@@ -159,7 +201,7 @@ const RetailEngine = (() => {
     if(start&&end&&start>end)throw Error("Начальная дата позже конечной.");
     return records.filter(({receipt:r})=>(!start||r.purchased_at.slice(0,10)>=start)&&(!end||r.purchased_at.slice(0,10)<=end)).map(withStore);
   }
-  const key=i=>JSON.stringify([i.art_id,i.name,i.quantity_unit||"unknown"]);
+  const key=i=>JSON.stringify([i.product_key??i.art_id,i.name,i.quantity_unit||"unknown"]);
   function dashboard(records,start,end){
     const all=filtered(records,start,end).slice().sort((a,b)=>a.receipt.purchased_at.localeCompare(b.receipt.purchased_at));
     const groups=new Map(),months=new Map(),discounts=[];
@@ -168,18 +210,18 @@ const RetailEngine = (() => {
       stats.total_cents+=r.total_cents;stats.reconciled+=r.status==="ok"?1:0;stats.review+=r.status!=="ok"?1:0;stats.lines+=items.length;stats.absolute_delta_cents+=Math.abs(r.delta_cents);
       const month=r.purchased_at.slice(0,7)||"unknown",v=months.get(month)||{month,total_cents:0,receipts:0};v.total_cents+=r.total_cents;v.receipts++;months.set(month,v);
       for(const a of adjustments)if(a.amount_cents<0){if(a.kind==="discount")stats.discount_cents-=a.amount_cents;if(a.kind==="deposit_return")stats.deposit_return_cents-=a.amount_cents;}
-      for(const i of items)if(i.kind==="product"&&i.art_id){const k=key(i);if(!groups.has(k))groups.set(k,[]);groups.get(k).push({...i,...r});}
+      for(const i of items)if(i.kind==="product"&&(i.art_id||i.product_key)){const k=key(i);if(!groups.has(k))groups.set(k,[]);groups.get(k).push({...i,...r});}
     }
     const products=[];
     for(const list of groups.values()){
       const first=list[0],trusted=list.filter(i=>i.status==="ok"&&Number(i.quantity)>0&&i.net_unit_cents!=null),last=trusted.at(-1),prices=trusted.map(i=>i.net_unit_cents);
-      products.push({art_id:first.art_id,name:first.name,unit:first.quantity_unit||"unknown",quantity:sumQuantity(list),receipts:new Set(list.map(r=>r.receipt_id)).size,lines:list.length,spent_cents:list.reduce((s,r)=>s+r.net_cents,0),last_cents:last?.net_unit_cents??null,last_before_cents:last?.unit_cents??null,latest:last?.purchased_at??null,min_cents:prices.length?prices.reduce((a,b)=>Math.min(a,b)):null,max_cents:prices.length?prices.reduce((a,b)=>Math.max(a,b)):null});
+      products.push({art_id:first.art_id,...(first.product_key?{product_key:first.product_key,retailer:"edeka"}:{}),name:first.name,unit:first.quantity_unit||"unknown",quantity:sumQuantity(list),receipts:new Set(list.map(r=>r.receipt_id)).size,lines:list.length,spent_cents:list.reduce((s,r)=>s+r.net_cents,0),last_cents:last?.net_unit_cents??null,last_before_cents:last?.unit_cents??null,latest:last?.purchased_at??null,min_cents:prices.length?prices.reduce((a,b)=>Math.min(a,b)):null,max_cents:prices.length?prices.reduce((a,b)=>Math.max(a,b)):null});
     }
-    stats.unique_codes=new Set(products.map(p=>p.art_id)).size;stats.variants=products.length;
+    stats.unique_codes=new Set(products.map(p=>p.product_key??p.art_id)).size;stats.variants=products.length;
     return {stats,products:products.sort((a,b)=>b.spent_cents-a.spent_cents||a.name.localeCompare(b.name)),receipts:all.map(x=>x.receipt).reverse(),months:[...months.values()].sort((a,b)=>a.month.localeCompare(b.month))};
   }
   function history(records,art,name,unit,start,end){
-    return filtered(records,start,end).flatMap(({receipt:r,items})=>items.filter(i=>i.kind==="product"&&i.art_id===art&&i.name===name&&(i.quantity_unit||"unknown")===unit).map(i=>({...i,purchased_at:r.purchased_at,store_id:r.store_id,store_name:r.store_name,store_label:r.store_label,account_id:r.account_id,account_label:r.account_label,status:r.status}))).sort((a,b)=>a.purchased_at.localeCompare(b.purchased_at));
+    return filtered(records,start,end).flatMap(({receipt:r,items})=>items.filter(i=>i.kind==="product"&&(i.art_id||i.product_key)===art&&i.name===name&&(i.quantity_unit||"unknown")===unit).map(i=>({...i,purchased_at:r.purchased_at,store_id:r.store_id,store_name:r.store_name,store_label:r.store_label,account_id:r.account_id,account_label:r.account_label,status:r.status}))).sort((a,b)=>a.purchased_at.localeCompare(b.purchased_at));
   }
   // The horizontal axis represents consecutive purchases, not elapsed days.
   // Allocate enough real pixels for every date even when the chart scrolls.
@@ -206,3 +248,4 @@ const RetailEngine = (() => {
   return {parse,dashboard,history,unpack,cents,quantity,withStore,stores,priceHistoryLayout};
 })();
 if(typeof module!=="undefined"&&module.exports)module.exports=RetailEngine;
+

@@ -5,7 +5,7 @@ const pageSize = 30;
 const cloud = globalThis.RetailCloud || null;
 let householdAccounts=[];
 const selectedAccount=()=>$("budget-account")?.value||"";
-const scoped=all=>selectedAccount()?all.filter(r=>r.receipt.account_id===selectedAccount()):all;
+const scoped=all=>all.filter(r=>(!selectedAccount()||r.receipt.account_id===selectedAccount())&&(!$("retailer-filter")?.value||$("retailer-filter").value===(r.receipt.retailer||"lidl")));
 async function syncAccountOptions(){
   if(!cloud)return;
   householdAccounts=await cloud.accounts();
@@ -77,6 +77,7 @@ $("sync-top").onclick=()=>setPage("sync");
 function range(){return new URLSearchParams({start:$("start").value,end:$("end").value});}
 async function refresh(){const serial=++viewSerial;if(cloud)cloud.invalidate();try{if(cloud)await syncAccountOptions();const result=await api("/api/dashboard?"+range());if(serial!==viewSerial)return;data=result;rp=pp=0;render();}catch(e){if(serial===viewSerial)toast(e.message,true);}}
 if($("budget-account"))$("budget-account").onchange=()=>refresh();
+if($("retailer-filter"))$("retailer-filter").onchange=()=>refresh();
 $("apply").onclick=()=>{clearToast();refresh();};$("reset").onclick=()=>{$("start").value=$("end").value="";clearToast();refresh();};
 function table(host,headers,records,handler){
   if(!records.length){host.innerHTML=blank("Пока нет данных для отображения.");return;}
@@ -120,10 +121,10 @@ function renderReceipts(){
 function renderProducts(){
   if(!data)return;
   const q=$("product-search").value.toLocaleLowerCase(),order=$("product-sort").value;
-  const list=data.products.filter(p=>!q||(p.name+" "+p.art_id).toLocaleLowerCase().includes(q));
+  const list=data.products.filter(p=>!q||(p.name+" "+(p.art_id||"")+" "+(p.retailer||"lidl")).toLocaleLowerCase().includes(q));
   list.sort((a,b)=>order==="name"?a.name.localeCompare(b.name):order==="last"?(b.last_cents??-1)-(a.last_cents??-1):order==="receipts"?b.receipts-a.receipts:b.spent_cents-a.spent_cents);
   pp=Math.max(0,Math.min(pp,Math.ceil(list.length/pageSize)-1));const current=list.slice(pp*pageSize,(pp+1)*pageSize);
-  table($("product-table"),[["Название"],["Артикул"],["Количество",1],["Чеков",1],["Последняя цена",1],["Мин. цена",1],["Потрачено",1]],current.map(p=>[(globalThis.RetailOffers?.imageMarkup(p.art_id)||"")+esc(p.name),esc(p.art_id),esc(p.quantity+" "+unit(p.unit)),num(p.receipts),esc(money(p.last_cents)),esc(money(p.min_cents)),esc(money(p.spent_cents))]),i=>showProduct(current[i]));paginate($("product-pagination"),list.length,pp,n=>{pp=n;renderProducts();});
+  table($("product-table"),[["Название"],["Артикул"],["Количество",1],["Чеков",1],["Последняя цена",1],["Мин. цена",1],["Потрачено",1]],current.map(p=>[(p.retailer==="edeka"?"":(globalThis.RetailOffers?.imageMarkup(p.art_id)||""))+esc(p.name),esc(p.retailer==="edeka"?"EDEKA · без артикула":p.art_id),esc(p.quantity+" "+unit(p.unit)),num(p.receipts),esc(money(p.last_cents)),esc(money(p.min_cents)),esc(money(p.spent_cents))]),i=>showProduct(current[i]));paginate($("product-pagination"),list.length,pp,n=>{pp=n;renderProducts();});
 }
 $("receipt-search").oninput=$("receipt-status").onchange=$("receipt-store").onchange=()=>{rp=0;renderReceipts();};
 $("product-search").oninput=$("product-sort").onchange=()=>{pp=0;renderProducts();};
@@ -154,9 +155,9 @@ function historyChart(history){
 async function showProduct(p){
   openDetail(p.name);
   try{
-    const h=await api("/api/history?"+new URLSearchParams({art:p.art_id,name:p.name,unit:p.unit,start:$("start").value,end:$("end").value}));
-    $("detail-body").innerHTML='<p class="muted">Артикул '+esc(p.art_id)+' · '+esc(unit(p.unit))+'</p>'+summary([["Последняя цена",money(p.last_cents)],["Минимум",money(p.min_cents)],["Максимум",money(p.max_cents)],["Потрачено",money(p.spent_cents)]])+historyChart(h)+'<h3 class="detail-sub">История покупок</h3><div id="detail-history" class="table-wrap"></div>';
-    if(globalThis.RetailOffers)globalThis.RetailOffers.addProductHistory(p,$("detail-body"));
+    const h=await api("/api/history?"+new URLSearchParams({art:p.product_key??p.art_id,name:p.name,unit:p.unit,start:$("start").value,end:$("end").value}));
+    $("detail-body").innerHTML='<p class="muted">'+(p.retailer==='edeka'?'EDEKA · группировка по точному названию, артикул не передан':'Артикул '+esc(p.art_id))+' · '+esc(unit(p.unit))+'</p>'+summary([["Последняя цена",money(p.last_cents)],["Минимум",money(p.min_cents)],["Максимум",money(p.max_cents)],["Потрачено",money(p.spent_cents)]])+historyChart(h)+'<h3 class="detail-sub">История покупок</h3><div id="detail-history" class="table-wrap"></div>';
+    if(globalThis.RetailOffers&&p.retailer!=="edeka")globalThis.RetailOffers.addProductHistory(p,$("detail-body"));
     table($("detail-history"),[["Дата"],["Магазин"],...(cloud?[["Аккаунт"]]:[]),["Количество",1],["Цена до",1],["Цена после",1],["Статус"]],h.map(i=>[esc(date(i.purchased_at)),esc(i.store_label||i.store_name||"Lidl"),...(cloud?[esc(i.account_label||"Основной")]:[]),esc(i.quantity),esc(money(i.unit_cents)),esc(money(i.net_unit_cents)),pill(i.status)]));
   }catch(e){$("detail-body").textContent=e.message;}
 }
@@ -217,3 +218,4 @@ $("clear").onclick=async()=>{if(cloud||busy||!confirm("Удалить все ч�
 window.addEventListener("focus",()=>{if(!busy)refresh();});
 window.addEventListener("retailomnix:receipts-updated",()=>{if(cloud&&!busy){refresh();updateStorage();}});
 (async()=>{setPage("overview");await refresh();await updateStorage();})();
+
